@@ -1,9 +1,9 @@
-import {openPDF,renderPage,imageOf,extract} from './recognition.js?v=20261130a';
+import {openPDF,renderPage,imageOf,extract} from './recognition.js?v=20261130b';
 import {
   STANDARDS_INDEX, REVIEW_STATES, FUNCTIONAL_ROLES,
   buildEDM, runDesignReview, evaluateShaftHoleFit, runVersionDiffReview, exportReviewMarkdown,
   formatDimLimitDesc, computeCompletenessReport, fmtMm, fmtSignedMm
-} from './review-engine.js?v=20261130a';
+} from './review-engine.js?v=20261130b';
 
 const $=id=>document.getElementById(id);
 const patterns={
@@ -48,7 +48,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 
 let data={name:'',pages:[],items:[]},sample,key='',pdf=null,img=null,fileBlob=null,removed=new Set(),fileURLs=[],busy=false;
 let preflight=null,currentEDM=null,currentReview=null,currentCompleteness=null;
-let roleOverrides={},ruleExceptions={};
+let roleOverrides={},ruleExceptions={},relationConfirmations={};
 let rightMode='review',reviewFilter='issues',selectedReviewId=null,showCoverage=true;
 let mateDoc=null,diffOtherDoc=null,fitPool={shafts:[],holes:[]};
 
@@ -61,7 +61,7 @@ idb.catch(()=>{});
 async function dbRead(k){const db=await idb;return new Promise((res,rej)=>{const r=db.transaction('drawings').objectStore('drawings').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
 async function persist(){
   if(!key)return;
-  const docKey=key,record={items:structuredClone(data.items),removed:[...removed],name:data.name,blob:fileBlob,roleOverrides,ruleExceptions};
+  const docKey=key,record={items:structuredClone(data.items),removed:[...removed],name:data.name,blob:fileBlob,roleOverrides,ruleExceptions,relationConfirmations};
   try{const db=await idb;await new Promise((res,rej)=>{const t=db.transaction('drawings','readwrite');const s=t.objectStore('drawings');s.put(record,docKey);s.put(docKey,'current');t.oncomplete=res;t.onabort=t.onerror=()=>rej(t.error);});}
   catch{toast('浏览器未能保存本次更改，请导出报告留存。');}
 }
@@ -138,6 +138,7 @@ async function startDoc(file,docKey,record,initial=false){
   removed=new Set(useSavedItems?(record?.removed??[]):[]);
   roleOverrides=record?.roleOverrides||{};
   ruleExceptions=record?.ruleExceptions||{};
+  relationConfirmations=record?.relationConfirmations||{};
   selected=null;selectedReviewId=null;page=1;filter='all';limits={};opened=new Set([cats[0],cats[1]]);
   $('search').value='';$('editor').hidden=true;cancelBox();$('filename').textContent=data.name;
   const isPDF=isPresetKey(key)||!!pdf;
@@ -244,7 +245,12 @@ function paintMarks(){
 function recomputeReviewAndEDM(){
   currentEDM=buildEDM(data,preflight,roleOverrides);
   currentReview=runDesignReview(currentEDM,{exceptions:ruleExceptions});
-  currentCompleteness=computeCompletenessReport(currentEDM,currentReview,preflight);
+  currentCompleteness=computeCompletenessReport(currentEDM,currentReview,preflight,{
+    mateLoaded:!!mateDoc,
+    diffLoaded:!!diffOtherDoc,
+    roleOverrides,
+    relationConfirmations
+  });
   const pf=$('preflightBadge');
   if(pf&&data.items.length){
     const m=currentEDM.L2_Specifications.metadata;
@@ -322,27 +328,64 @@ function renderCompletenessPanel(){
   }).join('');
 
   const vs=cp.vecStats;
+  const ls=vs?.lineStats;
   const funnelHtml=vs
     ? `<div class="vecfunnel">
         <div class="vfbox"><small>矢量图元解析量</small><b>${(vs.hLines+vs.vLines+vs.rects+vs.circles+vs.slants).toLocaleString()}</b></div>
         <div class="vfbox"><small>重复图层文字滤除</small><b>${vs.duplicateFiltered||0} 处</b></div>
         <div class="vfbox"><small>图框边标与 △ 滤除</small><b>${(vs.borderFiltered||0)+(vs.triangleFiltered||0)} 处</b></div>
-      </div>`
+      </div>
+      ${ls?`<div class="linegrid">
+        <div class="linebox"><small>粗实线 (轮廓候选)</small><b>${ls.thick.toLocaleString()}</b></div>
+        <div class="linebox"><small>细实线 (尺寸/引线)</small><b>${ls.thin.toLocaleString()}</b></div>
+        <div class="linebox"><small>虚线/点划线 (中心/隐藏)</small><b>${ls.dashed.toLocaleString()}</b></div>
+        <div class="linebox"><small>箭头/三角图元候选</small><b>${ls.arrows.toLocaleString()}</b></div>
+        <div class="linebox"><small>45°剖面线候选</small><b>${ls.hatch.toLocaleString()}</b></div>
+        <div class="linebox"><small>未覆盖微笔划 (待复核)</small><b>${vs.strokesUncovered??0}</b></div>
+      </div>`:''}`
     : `<div class="vecfunnel">
         <div class="vfbox"><small>结构化尺寸覆盖</small><b>${currentEDM.L2_Specifications.dimensions.length} 项</b></div>
         <div class="vfbox"><small>图面功能分区识别</small><b>${cp.zones.length} 个分区</b></div>
         <div class="vfbox"><small>公差↔基准/特征连线</small><b>${cp.relations.length} 条关系</b></div>
       </div>`;
 
+  const viewChipsHtml=cp.viewsDetected?.length
+    ? `<div class="viewchips">${cp.viewsDetected.map(v=>`<button class="viewchip" data-comp-item="${esc(v.itemId||'')}" title="点击定位视图标识">📐 ${esc(v.kind)} ${esc(v.name)}${v.localScale?` · 局部比例 ${esc(v.localScale)}`:''}</button>`).join('')}</div>`
+    : '';
+
   const noteRows=cp.structuredNotes.length
     ? cp.structuredNotes.map(n=>`<tr data-comp-item="${esc(n.id)}" title="点击在原图中定位该技术要求条款">
         <td><code>${n.clauseNo!=null?'#'+n.clauseNo:'条款'}</code></td>
-        <td><span class="rulecode">${esc(n.reqType)}</span></td>
-        <td><b>${esc(n.parameters)}</b><div style="font-size:11.5px;color:#627266;margin-top:2px">${esc(n.raw)}</div></td>
+        <td><span class="rulecode">${esc(n.reqType)}</span><div style="font-size:11px;color:#5a6c5e;margin-top:2px">对象：${esc(n.target)}</div></td>
+        <td><b>${esc(n.parameters)}</b>${n.unit&&n.unit!=='—'?` <span class="mpill" style="margin-left:4px">${esc(n.unit)}</span>`:''}<div style="font-size:11.5px;color:#627266;margin-top:2px">${esc(n.raw)}</div></td>
+        <td><div>${esc(n.condition)}</div><small style="color:#2b6332;font-weight:600">验收：${esc(n.acceptance)}</small></td>
         <td>${esc(n.standardRef)}</td>
-        <td>${esc(n.scope)}</td>
+        <td><div>${esc(n.scope)}</div><small style="color:#7d5717">${esc(n.processStage)}</small></td>
       </tr>`).join('')
-    : '<tr><td colspan="5">当前图纸未检测到《技术要求》段落条款</td></tr>';
+    : '<tr><td colspan="6">当前图纸未检测到《技术要求》段落条款</td></tr>';
+
+  const caRows=(cp.coverageAssertions||[]).map(ca=>`<tr>
+      <td><b>${esc(ca.zone)}</b></td>
+      <td>${esc(ca.method)}</td>
+      <td>${esc(ca.readability)}</td>
+      <td><span class="capill ${esc(ca.assertion)}">${esc(ca.assertionLabel)}</span></td>
+      <td>${esc(ca.evidence)}</td>
+    </tr>`).join('');
+
+  const relRows=(cp.relationRecords||[]).map(rr=>{
+    const isCfm=rr.status==='confirmed';
+    const stText=rr.status==='confirmed'?'已确认闭环':(rr.status==='conflict'?'存在冲突':'候选待确认');
+    const stCls=rr.status==='confirmed'?'PASS':(rr.status==='conflict'?'FAIL':'UNKNOWN');
+    return `<tr data-comp-item="${esc(rr.itemId||'')}" title="点击定位关系源标注">
+      <td><span class="rulecode">${esc(rr.relType)}</span></td>
+      <td><b>${esc(rr.sourceText)}</b> → ${esc(rr.targetText)}</td>
+      <td>${esc(rr.method)}<div style="font-size:11px;color:#637367;margin-top:2px">${esc(rr.ambiguity)}</div></td>
+      <td><span class="stpill ${stCls}">${stText}</span></td>
+      <td>${rr.status!=='conflict'?`<button class="cfmbtn ${isCfm?'done':''}" data-confirm-rel="${esc(rr.relKey)}">${isCfm?'已确认 ✓':'确认关系'}</button>`:'<span style="font-size:11px;color:#b42f22">需补基准</span>'}</td>
+    </tr>`;
+  }).join('');
+
+  const mat=cp.maturitySummary||{kb2DCandidates:135,workbenchImplemented:17,currentExecuted:0,needsHumanConfirm:0};
 
   el.innerHTML=`
     <div class="compgrid">
@@ -355,7 +398,8 @@ function renderCompletenessPanel(){
           </div>
           <div style="font-size:13px;color:#3d4e42;line-height:1.55">
             <b>已从当前图纸稳定恢复 ${cp.zones.length} 个功能分区、${items.length} 条带原图坐标的结构化信息与 ${cp.relations.length} 条标注关联关系。</b><br>
-            支持单边极限（min/MAX）、ISO 公差带查表、共同基准（A-B）与顺序基准（A|B）区分、以及技术要求语义参数拆解。
+            支持单边极限（min/MAX）、单位来源追踪、共同基准（A-B）与顺序基准（A|B）区分、以及技术要求 8 要素语义拆解。
+            ${viewChipsHtml}
           </div>
         </div>
         <div class="zlist">
@@ -368,7 +412,7 @@ function renderCompletenessPanel(){
       </div>
 
       <div class="compcard">
-        <h3>结构化提取构成与净流提纯统计 <small>零重复 · 零图框边标噪声</small></h3>
+        <h3>结构化提取构成与矢量线型/图元遥测 <small>§3.1 图形状态 · 零重复滤噪</small></h3>
         <div class="donutrow">
           <div class="donutbox">
             <svg viewBox="0 0 132 132"><circle cx="66" cy="66" r="50" fill="none" stroke="#edf1ed" stroke-width="18"/>${segs}</svg>
@@ -380,7 +424,7 @@ function renderCompletenessPanel(){
         </div>
         ${funnelHtml}
         <div class="compcard" style="padding:12px 14px;background:#fff;border-color:#e2eae1">
-          <h3 style="font-size:14px">尺寸公差语法精细分类分布</h3>
+          <h3 style="font-size:14px">尺寸公差语法精细分类分布 (§3.3 &amp; §3.5)</h3>
           <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:12px">
             <span class="mpill">双行上下偏差 ${cp.dimBreakdown.asymmetric}</span>
             <span class="mpill">对称 ± 公差 ${cp.dimBreakdown.symmetric}</span>
@@ -388,16 +432,42 @@ function renderCompletenessPanel(){
             <span class="mpill">单边极限(min/MAX) ${cp.dimBreakdown.unilateral}</span>
             <span class="mpill">理论框/参考尺寸 ${cp.dimBreakdown.theoretical+cp.dimBreakdown.reference}</span>
             <span class="mpill">未注自由尺寸 ${cp.dimBreakdown.untoleranced}</span>
+            <span class="mpill">孔深/螺纹孔特征 ${cp.dimBreakdown.holeWithDepth||0}</span>
           </div>
         </div>
       </div>
     </div>
 
     <div class="compcard">
-      <h3>《技术要求》语义结构化拆解（对象 · 量化参数 · 引用标准 · 适用范围） <small>点击任一行自动定位原图</small></h3>
-      <div class="featlist" style="max-height:260px">
+      <h3>区域覆盖证据断言矩阵 (CoverageAssertion · §2.3 &amp; §3.7) <small>严格区分「完整检查 / 部分检查 / 未检出待确认」，杜绝以“程序跑完”代替“语义完整”</small></h3>
+      <div class="featlist" style="max-height:280px">
         <table class="feattable">
-          <thead><tr><th>条款</th><th>要求类型</th><th>拆解量化参数与原文证据</th><th>引用标准</th><th>适用范围</th></tr></thead>
+          <thead><tr><th>图纸功能区域</th><th>实际解析方法</th><th>图面可读性</th><th>覆盖断言状态</th><th>可验证证据与待复核提示</th></tr></thead>
+          <tbody>${caRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="compcard">
+      <h3>六大工程关系追溯与候选关系人工确认 (§2.2) <small>将启发式邻近候选升级为可追溯、可确认的工程关系</small></h3>
+      <div class="relgrid">
+        ${(cp.sixRelations||[]).map(r=>`<div class="relcard st-${esc(r.status)}">
+          <div class="relcard-top"><b>${esc(r.name)}</b><span class="relbadge">${esc(r.badge)}</span></div>
+          <small style="color:#36493c;font-weight:600">${esc(r.question)}</small>
+          <small>${esc(r.detail)}</small>
+        </div>`).join('')}
+      </div>
+      ${relRows?`<div class="featlist" style="max-height:250px"><table class="feattable">
+        <thead><tr><th>关系类型</th><th>源标注 → 目标要素/基准</th><th>关联依据与歧义提示</th><th>当前状态</th><th>工程师确认</th></tr></thead>
+        <tbody>${relRows}</tbody>
+      </table></div>`:''}
+    </div>
+
+    <div class="compcard">
+      <h3>《技术要求》8 要素语义结构化拆解 (§3.6) <small>对象 · 类型 · 参数/单位 · 条件 · 验收准则 · 引用标准 · 范围与工序阶段（点击任一行定位原图）</small></h3>
+      <div class="featlist" style="max-height:290px">
+        <table class="feattable">
+          <thead><tr><th>条款</th><th>要求类型与对象</th><th>量化参数与原文证据</th><th>试验/工艺条件与验收准则</th><th>引用标准</th><th>适用范围与工序阶段</th></tr></thead>
           <tbody>${noteRows}</tbody>
         </table>
       </div>
@@ -405,7 +475,13 @@ function renderCompletenessPanel(){
 
     <div class="compgrid">
       <div class="compcard">
-        <h3>八大工程评审维度信息就绪度（透明呈现提取边界）</h3>
+        <h3>八大工程评审维度信息就绪度与规则执行漏斗 (§1.1 · §2.1 · §5.3)</h3>
+        <div class="matstrip">
+          <div class="matbox"><small>知识库 2D 候选</small><b>${mat.kb2DCandidates} 条</b></div>
+          <div class="matbox"><small>工作台确定性实现</small><b>${mat.workbenchImplemented} 条</b></div>
+          <div class="matbox"><small>当前图实际执行</small><b>${mat.currentExecuted} 条</b></div>
+          <div class="matbox"><small>待人工确认项</small><b>${mat.needsHumanConfirm} 项</b></div>
+        </div>
         <div class="legendstrip">
           <span><i style="background:#3c7a47"></i>当前 PDF 已提取并结构化</span>
           <span><i style="background:#4d85c4"></i>图上已有，需人工确认关系/角色</span>
@@ -413,7 +489,7 @@ function renderCompletenessPanel(){
         </div>
         <div class="dim8list">
           ${cp.eightDims.map(d=>`<div class="dim8row">
-            <div class="dim8top"><b>${esc(d.name)}</b><div class="dim8nums"><span>已提 ${d.extracted}%</span><span>待确认 ${d.confirm}%</span><span>外部 ${d.external}%</span></div></div>
+            <div class="dim8top"><b>${esc(d.name)} <small style="font-weight:500;color:#66786b">(${d.candRules}条候选)</small></b><div class="dim8nums"><span>已提 ${d.extracted}%</span><span>待确认 ${d.confirm}%</span><span>外部 ${d.external}%</span></div></div>
             <div class="dim8bar"><i class="s-ext" style="width:${d.extracted}%"></i><i class="s-cfm" style="width:${d.confirm}%"></i><i class="s-gap" style="width:${d.external}%"></i></div>
             <small>${esc(d.note)}</small>
           </div>`).join('')}
@@ -421,16 +497,34 @@ function renderCompletenessPanel(){
       </div>
 
       <div class="compcard">
-        <h3>单张图纸之外的建议补充资料清单 <small>清晰界定自动审图与外部上下文边界</small></h3>
+        <h3>外部工程资料包补齐清单 (Chapter 04 · 10 类) <small>上传配合件/对照版或确认角色后状态自动刷新</small></h3>
         <div class="extlist">
-          ${cp.externalNeeds.map(n=>`<div class="extitem"><b><span>${esc(n.item)}</span><span class="owner">建议提供方：${esc(n.owner)}</span></b><small>${esc(n.why)}</small></div>`).join('')}
+          ${cp.externalNeeds.map(n=>`<div class="extitem ${n.ready?'ready':''}">
+            <b><span>${esc(n.item)}</span><span style="display:flex;gap:5px"><span class="extst">${n.ready?'本会话已接入 ✓':'单图缺失·待补充'}</span><span class="owner">${esc(n.owner)}</span></span></b>
+            <small><b>最少需提供：</b>${esc(n.minInfo)}</small>
+            <small><b>支撑评审：</b>${esc(n.supports)}</small>
+          </div>`).join('')}
+        </div>
+        <div class="guardbox">
+          <h4>⚠️ 单张 2D 图纸防误判边界声明（以下情形不可自动直判 PASS / FAIL）</h4>
+          <ul>${(cp.judgmentBoundaries||[]).map(b=>`<li>${esc(b)}</li>`).join('')}</ul>
         </div>
       </div>
     </div>`;
 }
 $('completenessPanel')?.addEventListener('click',e=>{
+  const cfm=e.target.closest('[data-confirm-rel]');
+  if(cfm){
+    e.stopPropagation();
+    const rk=cfm.dataset.confirmRel;
+    if(relationConfirmations[rk]==='confirmed')delete relationConfirmations[rk];
+    else relationConfirmations[rk]='confirmed';
+    recomputeReviewAndEDM();persist();
+    toast(relationConfirmations[rk]==='confirmed'?'已确认该标注与要素的工程关系':'已撤销关系确认，恢复为候选状态');
+    return;
+  }
   const tr=e.target.closest('[data-comp-item]');
-  if(tr){selectItem(tr.dataset.compItem,true);$('viewport')?.scrollIntoView({behavior:'smooth',block:'center'});}
+  if(tr&&tr.dataset.compItem){selectItem(tr.dataset.compItem,true);$('viewport')?.scrollIntoView({behavior:'smooth',block:'center'});}
 });
 
 function renderReviewPane(){
@@ -654,12 +748,15 @@ function renderEDMPanel(){
   const rowsHtml=feats.map(f=>{
     const d=f.dim;
     const lim=formatDimLimitDesc(d,spec.generalTolerance);
+    const holeTag=d.holeSubType?` · ${d.holeSubType}${d.depthMm!=null?` 深${d.depthMm}mm`:''}`:'';
     const rels=[...f.linkedGDTs.map(g=>`${g.symbol}${g.value}`),...f.linkedRoughness.map(r=>`${r.param}${r.value}`)].join(' · ')||'—';
+    const vSt=f.verificationStatus==='confirmed'?'<span class="stpill PASS">已确认</span>':'<span class="stpill UNKNOWN">待验证</span>';
     return `<tr data-edm-item="${esc(d.id)}" title="点击在原图中定位该特征">
-      <td><code>${f.featureId}</code></td>
-      <td>${esc(f.featureType.replace('Cylindrical','圆柱').replace('PatternHoles','孔组').replace('LinearDimension','线性尺寸').replace('FilletOrRadius','圆角半径').replace('ChamferOrAngle','倒角/角度'))}</td>
+      <td><code>${esc(f.objectId||f.featureId)}</code><div style="font-size:11px;color:#627266;margin-top:2px">${esc(f.targetCardinality||'单要素')}</div></td>
+      <td>${esc(f.featureType.replace('CylindricalFeature','圆柱特征').replace('CylindricalHole','圆柱孔').replace('CylindricalShaft','圆柱轴').replace('PatternHoles','孔组').replace('LinearDimension','线性尺寸').replace('FilletOrRadius','圆角半径').replace('ChamferOrAngle','倒角/角度'))}${esc(holeTag)}<div style="font-size:11px;color:#627266;margin-top:2px">${esc(f.valueType||'')} · ${esc(f.unitSource||'')}</div></td>
       <td><b>${esc(d.raw)}</b></td>
       <td style="font-family:ui-monospace,monospace">${esc(lim)}</td>
+      <td><div>${esc(f.provenance||'PDF矢量')}</div><div style="margin-top:3px">${vSt}</div></td>
       <td>${esc(rels)}</td>
     </tr>`;
   }).join('');
@@ -684,8 +781,8 @@ function renderEDMPanel(){
     <div class="edmlayer"><span>L4/L5 · 零件上下文</span><b>${esc(ctx.partFamilyLabel)}</b><small>材料：${esc(spec.metadata.material||'未标')} · 版本：${esc(spec.metadata.revision||'未标')}</small></div>
   </div>
   <div class="featlist"><table class="feattable">
-    <thead><tr><th>特征ID</th><th>几何类型</th><th>原始标注</th><th>解析极限与公差语义</th><th>邻近绑定公差/粗糙度</th></tr></thead>
-    <tbody>${rowsHtml||'<tr><td colspan="5">当前图纸暂无可结构化尺寸特征</td></tr>'}</tbody>
+    <thead><tr><th>V0.3 对象身份与基数</th><th>几何类型与单位来源</th><th>原始标注</th><th>解析极限与公差语义</th><th>信息来源与验证状态</th><th>邻近绑定公差/粗糙度</th></tr></thead>
+    <tbody>${rowsHtml||'<tr><td colspan="6">当前图纸暂无可结构化尺寸特征</td></tr>'}</tbody>
   </table></div>
   ${spec.gdts.length?`<div class="featlist" style="max-height:240px"><table class="feattable">
     <thead><tr><th>几何公差类型</th><th>公差带与修饰符</th><th>共同基准 / 有序基准序列</th><th>基准引用闭环状态</th></tr></thead>
@@ -748,7 +845,7 @@ $('mateUploadBtn').onclick=()=>$('mateUploadInput').click();
 $('mateUploadInput').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   setBusy(true,'正在解析配合件图纸…');
-  try{mateDoc=await parseAuxiliaryFile(f);populateFitSelectors();toast(`已载入配合件：${f.name}`);}
+  try{mateDoc=await parseAuxiliaryFile(f);recomputeReviewAndEDM();toast(`已载入配合件：${f.name}`);}
   catch(err){toast('配合件解析失败：'+err.message);}
   finally{setBusy(false);e.target.value='';}
 };
@@ -793,7 +890,7 @@ $('diffUploadBtn').onclick=()=>$('diffUploadInput').click();
 $('diffUploadInput').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   setBusy(true,'正在解析对比版本图纸…');
-  try{diffOtherDoc=await parseAuxiliaryFile(f);renderDiffPanel();toast('已完成跨版本差异复审');}
+  try{diffOtherDoc=await parseAuxiliaryFile(f);recomputeReviewAndEDM();toast('已完成跨版本差异复审');}
   catch(err){toast('对比版本解析失败：'+err.message);}
   finally{setBusy(false);e.target.value='';}
 };
@@ -997,17 +1094,32 @@ $('recognize').onclick=()=>runExtractAndAudit(true);
 
 $('exportMd').onclick=()=>{
   if(!currentEDM||!currentReview)return;
-  const md=exportReviewMarkdown(currentEDM,currentReview);
+  const md=exportReviewMarkdown(currentEDM,currentReview,currentCompleteness);
   const url=URL.createObjectURL(new Blob([md],{type:'text/markdown;charset=utf-8'}));
   const a=document.createElement('a');a.href=url;a.download=data.name.replace(/\.[^.]+$/,'')+'-审核问题报告.md';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
 $('export').onclick=()=>{
-  const autoItems=data.items.filter(i=>i.source!=='手工'),manualCount=data.items.length-autoItems.length,zeroEdit=autoItems.filter(i=>!i.review&&!i.modified).length,modConfirmed=autoItems.filter(i=>!i.review&&i.modified).length,initAuto=autoItems.length+removed.size,finalValid=autoItems.length+manualCount;
+  const autoItems=data.items.filter(i=>i.source!=='手工'),manualCount=data.items.length-autoItems.length,zeroEdit=autoItems.filter(i=>!i.review&&!i.modified).length,modConfirmed=autoItems.filter(i=>!i.review&&i.modified).length,initAuto=autoItems.length+removed.size;
   const payload={
     图纸:data.name,页数:data.pages.length,
     校核统计:{初始自动识别数:initAuto,直接确认数:zeroEdit,修改后确认数:modConfirmed,删除误检数:removed.size,手工补录数:manualCount,待复核数:data.items.filter(i=>i.review).length},
-    智能评审报告:currentReview?{门禁结论:currentReview.overallGate,自动化覆盖率:currentReview.autoCoveragePct+'%',状态统计:currentReview.counts,角色确认:roleOverrides,偏离放行:ruleExceptions,逐条结论:currentReview.results}:null,
+    信息提取完整度:currentCompleteness?{
+      单图完整度:currentCompleteness.overallExtractionPct+'%',
+      覆盖证据断言:currentCompleteness.coverageAssertions,
+      六大工程关系:currentCompleteness.sixRelations,
+      候选关系确认:currentCompleteness.relationRecords,
+      技术要求8要素拆解:currentCompleteness.structuredNotes,
+      视图标识:currentCompleteness.viewsDetected,
+      矢量图元与线型遥测:currentCompleteness.vecStats
+    }:null,
+    工程事实契约_V03:currentEDM?currentEDM.L3_Features.map(f=>({
+      objectId:f.objectId,featureType:f.featureType,raw:f.dim.raw,valueType:f.valueType,
+      unit:f.dim.unit,unitSource:f.unitSource,scope:f.scope,targetCardinality:f.targetCardinality,
+      provenance:f.provenance,verificationStatus:f.verificationStatus,functionalRole:f.functionalRole,
+      minLimit:f.dim.minLimit??null,maxLimit:f.dim.maxLimit??null
+    })):[],
+    智能评审报告:currentReview?{门禁结论:currentReview.overallGate,自动化覆盖率:currentReview.autoCoveragePct+'%',状态统计:currentReview.counts,角色确认:roleOverrides,关系确认:relationConfirmations,偏离放行:ruleExceptions,逐条结论:currentReview.results}:null,
     items:data.items.map(i=>({...i,status:i.review?'待复核':'已确认'}))
   };
   const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json;charset=utf-8'}));

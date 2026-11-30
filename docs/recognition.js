@@ -211,8 +211,19 @@ async function extractVectors(page, vp) {
   const hLines = [], vLines = [], slants = [], rects = [], parallelograms = [], circles = [], dashes = [], strokes = [];
   const seen = new Set();
 
+  // Track PDF graphics state (lineWidth & dashArray) per §3.1 for transparent vector telemetry
+  const gsStack = [];
+  let curLineWidth = 0.5;
+  let curDashed = false;
+  let thickCount = 0, thinCount = 0, dashedCount = 0, arrowCount = 0, hatchCount = 0;
+
   for (let i = 0; i < opList.fnArray.length; i++) {
-    if (opList.fnArray[i] !== pdfjs.OPS.constructPath || !opList.argsArray[i][2]) continue;
+    const fn = opList.fnArray[i];
+    if (fn === pdfjs.OPS.save) { gsStack.push([curLineWidth, curDashed]); continue; }
+    if (fn === pdfjs.OPS.restore) { const prev = gsStack.pop(); if (prev) [curLineWidth, curDashed] = prev; continue; }
+    if (fn === pdfjs.OPS.setLineWidth) { curLineWidth = Number(opList.argsArray[i]?.[0]) || 0.5; continue; }
+    if (fn === pdfjs.OPS.setDash) { const arr = opList.argsArray[i]?.[0]; curDashed = Array.isArray(arr) && arr.length > 0; continue; }
+    if (fn !== pdfjs.OPS.constructPath || !opList.argsArray[i][2]) continue;
     const bb = opList.argsArray[i][2];
     const p1 = toVP(bb[0], bb[1]), p2 = toVP(bb[2], bb[3]);
     const x0 = Math.min(p1[0], p2[0]), y0 = Math.min(p1[1], p2[1]);
@@ -223,8 +234,21 @@ async function extractVectors(page, vp) {
     if (seen.has(key)) continue;
     seen.add(key);
 
+    if (curDashed) dashedCount++;
+    else if (curLineWidth >= 0.7) thickCount++;
+    else thinCount++;
+
     const buf = opList.argsArray[i][1]?.[0];
     const len = buf?.length || 0;
+
+    // Small closed 3-vertex filled/stroked wedge = dimension arrow / datum triangle candidate
+    if (len >= 9 && len <= 13 && w >= 1.5 && w <= 14 && h >= 1.5 && h <= 14 && Math.max(w, h) / Math.max(0.5, Math.min(w, h)) >= 1.3) {
+      arrowCount++;
+    }
+    // 45° diagonal hatch segment candidate inside drawing views
+    if (len === 6 && buf[0] === 0 && buf[3] === 1 && w >= 8 && h >= 8 && w / h >= 0.65 && w / h <= 1.55) {
+      hatchCount++;
+    }
 
     if (h <= 1.8 && w >= 10) {
       hLines.push({ x0, x1, y: (y0 + y1) / 2 });
@@ -277,7 +301,10 @@ async function extractVectors(page, vp) {
       if (hasBase) triangles.push([tx0, ty0, tx1, ty1]);
     }
   }
-  return { hLines, vLines, slants, rects, parallelograms, circles, dashes, strokes, triangles };
+  return {
+    hLines, vLines, slants, rects, parallelograms, circles, dashes, strokes, triangles,
+    lineStats: { thick: thickCount, thin: thinCount, dashed: dashedCount, arrows: arrowCount, hatch: hatchCount }
+  };
 }
 
 async function extractTokens(page, vp, vec, statsOut = null) {
@@ -1461,6 +1488,36 @@ export async function extract({ pdf, img, pages, progress }) {
           for (const it of pageItems) delete it._vp;
           const pageOcrItems = pageItems.filter(i => i.source === 'OCR').length;
           const strokesCovered = vec.strokes.filter(s => s.used).length;
+          // Detect section / detail view labels & local scales (§3.2) from both pageItems & raw tokens
+          const viewsDetected = [];
+          const seenViews = new Set();
+          const viewSrc = [
+            ...pageItems.map(it => ({ text: String(it.value || '').trim(), box: it.box, id: it.id })),
+            ...tokens.map(t => ({ text: String(t.text || '').trim(), box: t.normBox, id: '' }))
+          ];
+          for (const src of viewSrc) {
+            const vm = src.text.match(/^(?:(剖视图\s*)?([A-Z]-[A-Z])|SECTION\s+([A-Z]-[A-Z])|DETAIL\s+([A-Z])|局部放大\s*([A-Z])?|向视图\s*([A-Z])?)(?:\s+(\d+:\d+))?$/i);
+            if (!vm || !src.box) continue;
+            // Exclude revision table / title block area
+            if (src.box[0] > 0.65 && (src.box[1] < 0.25 || src.box[1] > 0.68)) continue;
+            const vName = (vm[2] || vm[3] || vm[4] || vm[5] || vm[6] || src.text).toUpperCase();
+            if (seenViews.has(vName)) continue;
+            seenViews.add(vName);
+            let localScale = vm[7] || null;
+            if (!localScale) {
+              const nearScale = viewSrc.find(o => o !== src && /^\d+:\d+$/.test(o.text) && o.box &&
+                Math.abs((o.box[0] + o.box[2] / 2) - (src.box[0] + src.box[2] / 2)) < 0.08 &&
+                Math.abs((o.box[1] + o.box[3] / 2) - (src.box[1] + src.box[3] / 2)) < 0.06);
+              if (nearScale) localScale = nearScale.text;
+            }
+            viewsDetected.push({
+              name: vName,
+              kind: /DETAIL|局部放大/i.test(src.text) ? '局部放大视图' : (/向视图/.test(src.text) ? '向视图' : '剖视图'),
+              localScale,
+              itemId: src.id || null,
+              box: src.box
+            });
+          }
           preflightPages.push({
             page: n,
             mode: pageOcrItems > 0 ? 'CAD矢量+局部转曲混合PDF' : 'CAD原生矢量PDF',
@@ -1468,7 +1525,9 @@ export async function extract({ pdf, img, pages, progress }) {
             textTokens: tokens.length,
             vectorPrimitives: vec.hLines.length + vec.vLines.length + vec.rects.length + vec.circles.length + vec.strokes.length,
             ocrCalls: ocrCallCount,
+            ocrItems: pageOcrItems,
             coverageComplete: !ocrError,
+            viewsDetected,
             regions: { titleBlock: tbRegionBox || null, revisionTable: revRegionBox || null },
             vectorStats: {
               ...tokenStats,
@@ -1481,7 +1540,9 @@ export async function extract({ pdf, img, pages, progress }) {
               trianglesDetected: vec.triangles.length,
               strokesTotal: vec.strokes.length,
               strokesCovered,
-              ocrCalls: ocrCallCount
+              strokesUncovered: Math.max(0, vec.strokes.length - strokesCovered),
+              ocrCalls: ocrCallCount,
+              lineStats: vec.lineStats
             }
           });
           results.push(...pageItems);

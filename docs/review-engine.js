@@ -263,13 +263,16 @@ export function parseDimensionSpec(item) {
   const refMatch = raw.match(/^[（(]\s*([ØΦφ⌀RrMm])?\s*(\d+(?:\.\d+)?)\s*(°|mm)?\s*(.*)[)）]$/i);
   if (refMatch) {
     const hasExtraTol = /[±+\-−/]/.test(refMatch[4] || '');
+    const isAng = refMatch[3] === '°';
     return {
       ...baseObj,
       kind: 'dimension',
+      quantity: 1,
       prefix: refMatch[1] ? (/[ØΦφ⌀]/.test(refMatch[1]) ? '⌀' : refMatch[1].toUpperCase()) : '',
       nominal: +refMatch[2],
-      unit: refMatch[3] === '°' ? 'deg' : 'mm',
-      isAngular: refMatch[3] === '°',
+      unit: isAng ? 'deg' : 'mm',
+      unitSource: refMatch[3] ? `局部显式标注 (${refMatch[3]})` : '图纸默认声明 (mm)',
+      isAngular: isAng,
       tolType: 'reference',
       hasInvalidRefTol: hasExtraTol
     };
@@ -285,9 +288,11 @@ export function parseDimensionSpec(item) {
     return {
       ...baseObj,
       kind: 'dimension',
+      quantity: 1,
       prefix: boxTxtMatch?.[1] ? '⌀' : '',
       nominal: nom,
       unit: 'mm',
+      unitSource: '图纸默认声明 (mm)',
       isAngular: false,
       tolType: 'theoretical',
       minLimit: nom,
@@ -320,14 +325,39 @@ export function parseDimensionSpec(item) {
   const nominal = +nm[1];
   const isAngular = nm[2] === '°';
   const unit = isAngular ? 'deg' : 'mm';
-  const tail = (nm[3] || '').trim();
+  const tailRaw = (nm[3] || '').trim();
+  const explicitUnit = isAngular ? '°' : (/\bmm\b/i.test(tailRaw) ? 'mm' : null);
+  const unitSource = explicitUnit ? `局部显式标注 (${explicitUnit})` : '图纸默认声明 (mm)';
+
+  // Hole / thread depth & through-hole extraction (§3.3 & §3.5)
+  let holeSubType = null, depthMm = null, threadPitch = null;
+  if (prefix === 'M') {
+    const pitchM = tailRaw.match(/^[×xX]\s*(\d+(?:\.\d+)?)/);
+    if (pitchM) threadPitch = +pitchM[1];
+    holeSubType = '螺纹孔';
+  }
+  const depthM = tailRaw.match(/(?:深度?|DP|↧)\s*(\d+(?:\.\d+)?)/i);
+  if (depthM) {
+    depthMm = +depthM[1];
+    if (!holeSubType) holeSubType = '盲孔';
+  } else if (/通孔|THRU/i.test(tailRaw)) {
+    holeSubType = holeSubType ? `${holeSubType}(通孔)` : '通孔';
+  } else if (/沉孔|⌴|CBORE/i.test(tailRaw)) {
+    holeSubType = '沉孔';
+  }
+  const tail = tailRaw
+    .replace(/^[×xX]\s*\d+(?:\.\d+)?\s*/, '')
+    .replace(/(?:深度?|DP|↧)\s*\d+(?:\.\d+)?\s*(?:mm)?/i, '')
+    .replace(/(?:通孔|THRU|均布|EQS)/gi, '')
+    .trim();
+  const extraMeta = { unitSource, holeSubType, depthMm, threadPitch };
 
   // Case A: Symmetric tolerance ±val (e.g. "±0.05", "± 0.1 mm")
   const sym = tail.match(/^±\s*(\d+(?:\.\d+)?)°?(?:\s*mm)?$/i);
   if (sym) {
     const t = +sym[1];
     return {
-      ...baseObj, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
+      ...baseObj, ...extraMeta, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
       tolType: 'symmetric', upperDev: t, lowerDev: -t,
       maxLimit: isAngular ? +(nominal + t).toFixed(4) : fromUm(toUm(nominal) + toUm(t)),
       minLimit: isAngular ? +(nominal - t).toFixed(4) : fromUm(toUm(nominal) - toUm(t)),
@@ -342,7 +372,7 @@ export function parseDimensionSpec(item) {
     const lo = parseSignedNum(asym[2]);
     const validOrder = up != null && lo != null && up > lo;
     return {
-      ...baseObj, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
+      ...baseObj, ...extraMeta, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
       tolType: 'asymmetric', upperDev: up, lowerDev: lo,
       upperRaw: asym[1], lowerRaw: asym[2],
       validOrder,
@@ -362,7 +392,7 @@ export function parseDimensionSpec(item) {
     const up = isoLookup?.supported ? isoLookup.upperDevMm : explicitUp;
     const lo = isoLookup?.supported ? isoLookup.lowerDevMm : explicitLo;
     return {
-      ...baseObj, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
+      ...baseObj, ...extraMeta, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
       tolType: 'iso_zone', isoZone: zoneCode, isoLookup,
       explicitUp, explicitLo,
       upperDev: up, lowerDev: lo,
@@ -377,17 +407,17 @@ export function parseDimensionSpec(item) {
   if (lim || /^(?:min|MAX)\s+/i.test(cleaned)) {
     const isMax = /max/i.test(lim ? lim[1] : cleaned);
     return {
-      ...baseObj, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
+      ...baseObj, ...extraMeta, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
       tolType: isMax ? 'limit_max' : 'limit_min',
       maxLimit: isMax ? nominal : null,
       minLimit: isMax ? null : nominal
     };
   }
 
-  // Case E: Basic untoleranced dimension (e.g. "120 mm", "80", "R0.5")
+  // Case E: Basic untoleranced dimension (e.g. "120 mm", "80", "R0.5", "M6×1.0 深度12")
   if (!tail || /^mm$/i.test(tail)) {
     return {
-      ...baseObj, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
+      ...baseObj, ...extraMeta, kind: 'dimension', quantity, prefix, nominal, unit, isAngular,
       tolType: 'none'
     };
   }
@@ -512,6 +542,8 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
     checkedBy: findBasic(/审核人?|CHECKED/i),
     approvedBy: findBasic(/批准人?|APPROVED/i),
     weight: findBasic(/重量|质量|WEIGHT/i),
+    sheetPage: findBasic(/页次|页码|SHEET/i),
+    date: findBasic(/日期|DATE/i),
     revisions: revItems.map(r => {
       const vm = (r.label + ' ' + r.value).match(/(?:版本|Rev\.?)\s*([A-Z0-9.]+)/i);
       return { id: r.id, rev: vm ? vm[1] : '', label: r.label, text: r.value, item: r };
@@ -580,11 +612,33 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
     else if (d.prefix === 'C' || d.isAngular) featureType = 'ChamferOrAngle';
 
     const defaultRole = roleOverrides[d.id] || 'UNCONFIRMED';
+    const dwgTag = (metadata.drawingNo || metadata.partCode || 'DWG').replace(/\s+/g, '');
+    const revTag = (metadata.revision || '0').replace(/\s+/g, '');
+    const valueTypeMap = {
+      limit_min: '单边下限 (min)',
+      limit_max: '单边上限 (MAX)',
+      theoretical: '理论正确尺寸 [X]',
+      reference: '参考尺寸 (X)',
+      iso_zone: 'ISO 公差带代号',
+      asymmetric: '双行极限偏差',
+      symmetric: '对称 ± 公差',
+      none: d.isAngular ? '未注角度尺寸' : '未注自由尺寸'
+    };
+    const targetCardinality = d.quantity > 1
+      ? `多目标孔组 (×${d.quantity})`
+      : (d.prefix === '⌀' ? '单圆柱要素' : (d.prefix === 'R' ? '圆角/半径要素' : '两端点/间距'));
     return {
       featureId: fid,
+      objectId: `${dwgTag}@R${revTag}#P${d.page}/${fid}`,
       featureType,
       dim: d,
       functionalRole: defaultRole,
+      valueType: valueTypeMap[d.tolType] || '工程尺寸',
+      unitSource: d.unitSource || (d.isAngular ? '局部显式标注 (°)' : '图纸默认声明 (mm)'),
+      targetCardinality,
+      scope: d.quantity > 1 ? `孔组阵列 (×${d.quantity})` : (d.tolType === 'theoretical' ? '理论基准网格' : '局部几何特征'),
+      provenance: d.source === 'OCR' ? '局部OCR观测' : (d.tolType === 'iso_zone' ? '矢量观测+国标查表派生' : 'PDF矢量直接观测'),
+      verificationStatus: !d.item?.review ? 'confirmed' : 'unverified',
       linkedGDTs: [],
       linkedRoughness: []
     };
@@ -1447,7 +1501,7 @@ export function formatDimLimitDesc(d, generalTol = null) {
   return '无显式公差（未见全局未注公差）';
 }
 
-// Structured Technical Requirement Clause Parser (Chapter 3.6)
+// Structured Technical Requirement Clause Parser (Schema V0.3 §3.6 — Full 8-Element Breakdown)
 export function parseTechRequirement(item) {
   const raw = String(item.value || '').trim();
   const balloons = parseBalloonNums(item.label);
@@ -1458,42 +1512,68 @@ export function parseTechRequirement(item) {
   let reqType = '通用技术要求';
   let target = '整件';
   const params = [];
+  const units = new Set();
+  const conditions = [];
+  const acceptances = [];
+  let processStage = '常规工序（未分前后阶段）';
+
   const stdRefs = [...body.matchAll(/(?:GB\/?T|ISO|QC\/?T|ASTM|DIN|RoHS|REACH)[\s\-]*[A-Z0-9.\-]*/gi)]
     .map(m => m[0].replace(/\s+/g, ' ').replace(/GB\/T-/i, 'GB/T ').trim())
     .filter(s => s.length >= 4);
 
   if (/未注|无指示|一般公差|GB\/?T\s*1804|ISO\s*2768|DIMENSIONS\s*IN/i.test(body)) {
     reqType = '一般公差 / 单位声明';
+    target = '全图未注公差尺寸与棱边';
     const pm = body.match(/±\s*\d+(?:\.\d+)?\s*(?:mm|°)?/);
     const rf = body.match(/未注(?:圆角|倒角)\s*[RC]?\d+(?:\.\d+)?/i);
-    if (pm) params.push(`未注线性公差 ${pm[0]}`);
-    if (rf) params.push(rf[0]);
+    if (pm) { params.push(`未注线性公差 ${pm[0]}`); units.add(pm[0].includes('°') ? '°' : 'mm'); }
+    if (rf) { params.push(rf[0]); units.add('mm'); }
+    acceptances.push('局部明示公差优先于全局一般公差');
   } else if (/氧化|电镀|镀层|钝化|喷涂|电泳|盐雾|防腐|表面处理/i.test(body)) {
     reqType = '表面处理与耐蚀要求';
-    target = '零件表面';
+    target = '零件外露/指定表面';
+    processStage = /处理前|镀前|氧化前/.test(body)
+      ? '处理前尺寸'
+      : (/处理后|镀后|氧化后/.test(body) ? '处理后尺寸' : '处理前后尺寸阶段未明示（待确认）');
+    const proc = body.match(/(?:本色)?(?:阳极氧化|硬质氧化|镀锌|镀镍|镀铬|发黑|钝化|电泳|喷涂)/);
     const thick = body.match(/(?:厚度|膜厚)[^0-9]{0,6}(?:min|≥)?[:：]?\s*\d+(?:\.\d+)?\s*(?:μm|um|mm)/i);
-    const salt = body.match(/盐雾[^，。；]{0,20}/);
-    if (thick) params.push(thick[0]);
-    if (salt) params.push(salt[0]);
+    const salt = body.match(/盐雾(?:试验)?\s*\d+\s*(?:h|小时)/i);
+    if (proc) params.push(`工艺：${proc[0]}`);
+    if (thick) { params.push(thick[0]); units.add(/mm/i.test(thick[0]) ? 'mm' : 'μm'); }
+    if (salt) { conditions.push(salt[0]); units.add('h'); }
+    const acc = body.match(/无腐蚀|无锈蚀|无起泡|无脱落|结合力良好/);
+    if (acc) acceptances.push(acc[0]);
   } else if (/热处理|调质|淬火|渗碳|HRC|HBW|HV/i.test(body)) {
     reqType = '热处理与硬度要求';
+    target = /局部|轴颈|表面/.test(body) ? '指定热处理区域' : '整件基体';
+    processStage = /热处理后|淬火后/.test(body) ? '热处理后精加工/检验' : '热处理前后尺寸阶段未明示（待确认）';
     const hd = body.match(/(?:HRC|HBW|HV)\s*\d+(?:\.\d+)?(?:\s*[~～\-−]\s*\d+(?:\.\d+)?)?/i);
-    if (hd) params.push(`硬度 ${hd[0]}`);
+    if (hd) { params.push(`硬度 ${hd[0]}`); units.add(hd[0].match(/HRC|HBW|HV/i)[0].toUpperCase()); }
+    const depth = body.match(/(?:硬化层|渗碳层)[^0-9]{0,6}\d+(?:\.\d+)?(?:\s*[~～\-−]\s*\d+(?:\.\d+)?)?\s*mm/i);
+    if (depth) { params.push(depth[0]); units.add('mm'); }
+    acceptances.push('硬度与金相组织符合规定区间');
   } else if (/气密|密封|保压|漏气|耐压|抽样|检验|试验/i.test(body)) {
     reqType = '密封 / 性能检验要求';
+    target = '内腔/密封承压结构';
     const press = body.match(/\d+(?:\.\d+)?\s*(?:MPa|kPa|bar)/i);
     const dur = body.match(/\d+(?:\.\d+)?\s*(?:s|秒|min|h|小时)/i);
-    if (press) params.push(`试验压力 ${press[0]}`);
-    if (dur) params.push(`保压/时长 ${dur[0]}`);
+    if (press) { params.push(`压力 ${press[0]}`); units.add(press[0].match(/MPa|kPa|bar/i)[0]); }
+    if (dur) { conditions.push(`保压/持续 ${dur[0]}`); units.add(dur[0].match(/s|秒|min|h|小时/i)[0]); }
+    if (/浸入水中|水检|压降/.test(body)) conditions.push(body.match(/浸入水中|水检|压降/)[0]);
+    const acc = body.match(/不得冒泡|无气泡|无泄漏|不得漏气|压降[^，。；]{0,12}/);
+    if (acc) acceptances.push(acc[0]);
   } else if (/毛刺|毛口|飞边|锐边|裂纹|变形|磕碰|DEBURR|SHARP\s*EDGES/i.test(body)) {
     reqType = '外观与去毛刺工艺';
-    target = '全部棱边与表面';
+    target = '全部棱边与加工表面';
     const edge = body.match(/(?:倒角|锐边|EDGES)\s*[C]?\d+(?:\.\d+)?/i);
-    if (edge) params.push(edge[0]);
-    else params.push('不得有毛刺/飞边/裂纹/变形');
+    if (edge) { params.push(edge[0]); units.add('mm'); }
+    else params.push('去毛刺/倒钝锐边');
+    acceptances.push('不得有毛刺、飞边、裂纹、磕碰或变形');
   } else if (/RoHS|REACH|禁用物质|环保/i.test(body)) {
     reqType = '环保与禁用物质合规';
-    params.push(stdRefs.join(' / ') || '环保合规');
+    target = '原材料及表面镀层';
+    params.push(stdRefs.join(' / ') || '有害物质限值');
+    acceptances.push('符合环保指令（需供应商检测报告佐证）');
   }
 
   return {
@@ -1502,8 +1582,12 @@ export function parseTechRequirement(item) {
     reqType,
     target,
     parameters: params.length ? params.join(' · ') : '定性工艺要求（保留原文证据）',
+    unit: [...units].join(' / ') || '—',
+    condition: conditions.join(' · ') || '图面未明示专项试验条件',
+    acceptance: acceptances.join('；') || '按原文描述验收',
     standardRef: [...new Set(stdRefs)].join('、') || '—',
     scope: balloons.length ? `受控特性 【${balloons.join('】【')}】` : '全局适用',
+    processStage,
     raw,
     page: item.page,
     box: item.box
@@ -1522,14 +1606,15 @@ function unionNormBoxes(boxes, pad = 0.008) {
   return [l, t, Math.min(1, x1 + pad) - l, Math.min(1, y1 + pad) - t];
 }
 
-// Compute Spatial Zone Coverage, Relation Links & 8-Dimension Information Readiness
-export function computeCompletenessReport(edm, review, preflight = null) {
+// Compute Spatial Zone Coverage, CoverageAssertion Matrix, 6-Relation Graph, View/Vector Telemetry & 8-Dimension Readiness
+export function computeCompletenessReport(edm, review, preflight = null, contextState = {}) {
   const items = edm.rawDoc?.items || [];
   const { L1_Observation: obs, L2_Specifications: spec, L3_Features: feats } = edm;
   const pfPage = preflight?.pages?.[0] || null;
   const vecStats = pfPage?.vectorStats || null;
+  const relConfirm = contextState.relationConfirmations || {};
 
-  // 1) Spatial Functional Zones (for direct translucent overlay on the CAD canvas!)
+  // 1) Spatial Functional Zones (for direct translucent overlay on the CAD canvas)
   const basicItems = items.filter(i => i.category === '基本信息' && i.box && i.box[0] > 0.45 && i.box[1] > 0.45);
   const revItems = items.filter(i => i.category === '版本记录' && i.box);
   const noteItems = items.filter(i => i.category === '技术要求' && i.box);
@@ -1545,9 +1630,30 @@ export function computeCompletenessReport(edm, review, preflight = null) {
   const viewBox = unionNormBoxes(dimGdtItems.map(i => i.box), 0.022);
   if (viewBox) zones.push({ id: 'mainViews', label: '主视图与尺寸公差标注区', status: '已提取绑定', count: dimGdtItems.length, box: viewBox, color: '#4f7d32' });
 
-  // 2) Annotation <-> Feature & Datum Relation Graph (for SVG leader lines on canvas!)
+  // 1b) Detected Views & Section Cuts (§3.2 — live preflight OR fallback scan on items)
+  let viewsDetected = pfPage?.viewsDetected || [];
+  if (!viewsDetected.length) {
+    viewsDetected = [];
+    for (const it of items) {
+      const v = String(it.value || '').trim();
+      if (/^(?:[A-Z]-[A-Z]|剖视图\s*[A-Z]-[A-Z]|SECTION\s+[A-Z]-[A-Z]|DETAIL\s+[A-Z]|局部放大\s*[A-Z]?|向视图\s*[A-Z]?)$/i.test(v)) {
+        const nearScale = items.find(o => o !== it && /^\d+:\d+$/.test(String(o.value || '').trim()) &&
+          o.box && it.box && Math.abs(o.box[0] - it.box[0]) < 0.08 && Math.abs(o.box[1] - it.box[1]) < 0.06);
+        viewsDetected.push({
+          name: v,
+          kind: /DETAIL|局部放大/i.test(v) ? '局部放大视图' : (/向视图/.test(v) ? '向视图' : '剖视图'),
+          localScale: nearScale?.value || null,
+          itemId: it.id,
+          box: it.box
+        });
+      }
+    }
+  }
+
+  // 2) Annotation <-> Feature & Datum Relation Graph (for SVG leader lines + interactive confirmation table!)
   const datumByLetter = new Map(spec.datumsDefined.map(d => [d.letter, d]));
   const relations = [];
+  const relationRecords = [];
   let datumLinksTotal = 0, datumLinksResolved = 0;
 
   for (const g of spec.gdts) {
@@ -1555,6 +1661,8 @@ export function computeCompletenessReport(edm, review, preflight = null) {
     for (const letter of g.datums) {
       datumLinksTotal++;
       const dObj = datumByLetter.get(letter);
+      const isCommon = g.datumEntries?.some(de => de.type === 'common' && de.letters.includes(letter));
+      const relKey = `gdt-datum:${g.id}:${letter}`;
       if (dObj?.item?.box) {
         datumLinksResolved++;
         relations.push({
@@ -1565,34 +1673,129 @@ export function computeCompletenessReport(edm, review, preflight = null) {
           page: g.page,
           label: `${g.symbol}${g.value ?? ''} → 基准[${letter}]`
         });
+        relationRecords.push({
+          relKey,
+          relType: '基准符号 → 基准要素',
+          sourceText: `${g.symbol} ${g.zoneDiameter ? '⌀' : ''}${g.value ?? ''} | ${g.datums.join('|')}`,
+          targetText: isCommon ? `共同基准 [${letter}] (组合基准轴线)` : `基准框 [${letter}]`,
+          method: '公差框解析 + 基准标识闭环',
+          status: relConfirm[relKey] || 'confirmed',
+          ambiguity: '已定位基准符号，其附着实体表面仍可按需复核',
+          itemId: g.id,
+          targetItemId: dObj.item.id
+        });
+      } else {
+        relationRecords.push({
+          relKey,
+          relType: '基准符号 → 基准要素',
+          sourceText: `${g.symbol} ${g.value ?? ''} | ${letter}`,
+          targetText: `缺失基准 [${letter}]`,
+          method: '基准引用校验',
+          status: 'conflict',
+          ambiguity: `图面未找到基准 [${letter}] 定义框`,
+          itemId: g.id,
+          targetItemId: null
+        });
       }
     }
     const tgt = feats.find(f => f.featureId === g.targetFeatureId);
     if (tgt?.dim?.box) {
+      const relKey = `gdt-feat:${g.id}:${tgt.featureId}`;
       relations.push({
         kind: 'gdt_feature',
-        status: 'candidate',
+        status: relConfirm[relKey] === 'confirmed' ? 'confirmed' : 'candidate',
         fromBox: g.box,
         toBox: tgt.dim.box,
         page: g.page,
         label: `${g.name} → ${tgt.featureId}`
       });
+      relationRecords.push({
+        relKey,
+        relType: '标注 → 几何要素',
+        sourceText: `${g.name} ${g.symbol}${g.value ?? ''}`,
+        targetText: `${tgt.featureId} (${tgt.dim.raw})`,
+        method: '同页空间邻近候选',
+        status: relConfirm[relKey] || 'candidate',
+        ambiguity: '启发式邻近绑定，建议确认是否精确指向该圆柱/孔组',
+        itemId: g.id,
+        targetItemId: tgt.dim.id
+      });
     }
   }
   for (const r of spec.roughness) {
     if (r.box && r.targetFeature?.dim?.box) {
+      const relKey = `ra-feat:${r.id}:${r.targetFeature.featureId}`;
+      const isRoleConfirmed = r.functionalRole && r.functionalRole !== 'UNCONFIRMED';
       relations.push({
         kind: 'roughness_feature',
-        status: r.functionalRole && r.functionalRole !== 'UNCONFIRMED' ? 'confirmed' : 'unconfirmed',
+        status: (isRoleConfirmed || relConfirm[relKey] === 'confirmed') ? 'confirmed' : 'unconfirmed',
         fromBox: r.box,
         toBox: r.targetFeature.dim.box,
         page: r.page,
         label: `${r.param} ${r.value} → ${r.targetFeature.featureId}`
       });
+      relationRecords.push({
+        relKey,
+        relType: '表面规格 → 适用表面',
+        sourceText: `${r.param} ${r.value} μm`,
+        targetText: `${r.targetFeature.featureId} (${r.targetFeature.dim.raw})`,
+        method: isRoleConfirmed ? '已确认功能面关联' : '同页邻近启发式',
+        status: (isRoleConfirmed || relConfirm[relKey] === 'confirmed') ? 'confirmed' : 'candidate',
+        ambiguity: isRoleConfirmed ? `功能角色已确认为 ${r.functionalRole}` : '需确认 Ra 是否作用于该表面及其功能角色',
+        itemId: r.id,
+        targetItemId: r.targetFeature.dim.id
+      });
     }
   }
 
-  // 3) Structured Technical Requirements
+  // 2b) Six Core Relationships Summary (Schema V0.3 §2.2 — Page 5 Table)
+  const confirmedRoleCount = Object.values(contextState.roleOverrides || {}).filter(v => v && v !== 'UNCONFIRMED').length;
+  const sixRelations = [
+    {
+      name: '标注 → 几何要素',
+      question: '直径/长度/孔组约束哪个孔或端面？',
+      status: feats.length ? 'candidate' : 'missing',
+      badge: feats.length ? `已建 ${feats.length} 特征候选` : '未提取',
+      detail: `已区分单圆柱、两端点与多目标孔组（${feats.filter(f => f.dim.quantity > 1).length} 处孔组阵列），支持点击确认`
+    },
+    {
+      name: '基准符号 → 基准要素',
+      question: '基准 A/B/A-B 指向哪个面或轴线？',
+      status: datumLinksTotal === 0 ? 'na' : (datumLinksResolved === datumLinksTotal ? 'confirmed' : 'conflict'),
+      badge: datumLinksTotal ? `闭环 ${datumLinksResolved}/${datumLinksTotal}` : '无基准引用',
+      detail: spec.datumsDefined.length ? `已定位基准框 [${spec.datumsDefined.map(d => d.letter).join(', ')}]，区分共同基准与顺序基准` : '当前图面未定义基准框'
+    },
+    {
+      name: '表面规格 → 适用表面',
+      question: 'Ra 粗糙度或表面处理约束哪个面？',
+      status: spec.roughness.length ? (spec.roughness.every(r => r.functionalRole !== 'UNCONFIRMED') ? 'confirmed' : 'candidate') : 'unconfirmed_absent',
+      badge: spec.roughness.length ? `${spec.roughness.length} 处粗糙度` : '未检出Ra(待核实)',
+      detail: spec.roughness.length ? '已挂接最近几何特征候选；需人工确认具体适用表面与处理前后阶段' : '需核实原图是否为无粗糙度要求或转曲符号未覆盖'
+    },
+    {
+      name: '要素表示 → 视图 → 实体',
+      question: '主视/剖视/局部视图是否表达同一要素？',
+      status: viewsDetected.length ? 'candidate' : 'partial',
+      badge: viewsDetected.length ? `识别 ${viewsDetected.length} 处剖/局视图` : '单视图/未标剖切名',
+      detail: viewsDetected.length ? `检测到 ${viewsDetected.map(v => `${v.name}${v.localScale ? ` (${v.localScale})` : ''}`).join('、')}；跨视图同一要素合并需人工确认` : '已建立视图标注包围区，跨视图同一实体对应需后续拓扑/人工确认'
+    },
+    {
+      name: '要素 → 功能角色',
+      question: '是否为轴承安装面/密封面/定位面？',
+      status: confirmedRoleCount > 0 ? 'confirmed' : 'external',
+      badge: confirmedRoleCount > 0 ? `已确认 ${confirmedRoleCount} 处` : '待工程师确认',
+      detail: '单张 2D 图不可自动推定功能角色，可在审核问题卡片中一键指派并实时重判'
+    },
+    {
+      name: '要素 → 配合对象',
+      question: '与哪张图纸的哪个特征配合、适用何版本？',
+      status: contextState.mateLoaded ? 'confirmed' : 'external',
+      badge: contextState.mateLoaded ? '已载入配合件' : '需配合件PDF/BOM',
+      detail: contextState.mateLoaded ? '已挂载配合件图纸，可在「跨图配合」执行微米级间隙校核' : '单图固有缺失，可在「跨图配合 / 版本对比」上传配合件 PDF 补齐'
+    }
+  ];
+
+  // 3) Structured Technical Requirements (8-element breakdown)
   const structuredNotes = spec.techNotes.map(parseTechRequirement);
 
   // 4) Dimension Breakdown
@@ -1603,53 +1806,142 @@ export function computeCompletenessReport(edm, review, preflight = null) {
     unilateral: spec.dimensions.filter(d => d.tolType === 'limit_min' || d.tolType === 'limit_max').length,
     theoretical: spec.dimensions.filter(d => d.tolType === 'theoretical').length,
     reference: spec.dimensions.filter(d => d.tolType === 'reference').length,
-    untoleranced: spec.dimensions.filter(d => d.tolType === 'none').length
+    untoleranced: spec.dimensions.filter(d => d.tolType === 'none').length,
+    holeWithDepth: spec.dimensions.filter(d => d.holeSubType || d.depthMm != null).length
   };
   const rawDimItemsCount = items.filter(i => i.category === '尺寸与公差' && !/[⊥▱∥≡○◎⌖↗⇗]/.test(i.value) && !/^(?:Ra|Rz|Ry|Rq|▽)/i.test(i.value)).length;
   const dimParseRate = rawDimItemsCount > 0 ? Math.min(100, Math.round((spec.dimensions.length / rawDimItemsCount) * 100)) : 100;
 
-  // 5) 6-Zone Drawing Extraction Completeness Checklist (what IS on the PDF!)
+  // 4b) CoverageAssertion Matrix (Schema V0.3 §2.3 & §3.7 — Never equate "未检出" with "原图未标注"!)
   const m = spec.metadata;
-  const coreHit = [m.partName, m.drawingNo || m.partCode, m.material, m.scale || items.some(i => /页次/.test(i.label)), m.revision].filter(Boolean).length;
+  const coreHit = [m.partName, m.drawingNo || m.partCode, m.material, m.scale || m.sheetPage || items.some(i => /页次/.test(i.label)), m.revision].filter(Boolean).length;
+  const isVector = obs.primaryMode.includes('矢量');
+  const ocrCnt = obs.ocrItems || 0;
+  const uncoveredStrokes = vecStats?.strokesUncovered ?? null;
+
+  const coverageAssertions = [
+    {
+      zone: '标题栏元数据区',
+      method: isVector ? '并查集表格拓扑 + 键值识别' : '全图切片 OCR',
+      readability: isVector ? '高清晰矢量文字层' : '栅格图像',
+      assertion: coreHit === 5 ? 'COMPLETE' : 'PARTIAL',
+      assertionLabel: coreHit === 5 ? '完整检查 (COMPLETE)' : '部分检查 (PARTIAL)',
+      evidence: `核心五项 ${coreHit}/5 · 审签/日期/页次(${m.sheetPage || '1/1'}) · ${basicItems.length} 项带坐标`
+    },
+    {
+      zone: '修订履历表区',
+      method: isVector ? '表头定位 + 按行拓扑归拢' : 'OCR 文本提取',
+      readability: isVector ? '高清晰矢量表格' : '栅格图像',
+      assertion: m.revisions.length ? 'COMPLETE' : 'UNCONFIRMED_ABSENT',
+      assertionLabel: m.revisions.length ? '完整检查 (COMPLETE)' : '未检出多行表 (待确认)',
+      evidence: m.revisions.length ? `已按行提取 ${m.revisions.length} 条修订记录（最新 Rev ${m.revisions[m.revisions.length - 1].rev || m.revision}）` : '图面未检出独立修订履历网格（首版单图常见）'
+    },
+    {
+      zone: '主视图尺寸与公差区',
+      method: isVector ? '局部阅读坐标系 + 上下偏差归拢' : 'OCR 提取',
+      readability: isVector ? (ocrCnt > 0 ? '矢量+局部转曲混合' : '高清晰原生矢量') : '栅格待复核',
+      assertion: dimParseRate >= 90 ? 'COMPLETE' : 'PARTIAL',
+      assertionLabel: dimParseRate >= 90 ? '完整检查 (COMPLETE)' : '部分检查 (PARTIAL)',
+      evidence: `结构化 ${spec.dimensions.length} 项 (${dimParseRate}%) · 单位来源与单边极限已分型${uncoveredStrokes != null ? ` · 未覆盖微笔划 ${uncoveredStrokes}` : ''}`
+    },
+    {
+      zone: '形位公差与基准区',
+      method: '矢量矩形框拓扑 + 9类符号几何解码',
+      readability: isVector ? '矢量图元几何可读' : '栅格符号受限',
+      assertion: spec.gdts.length ? (datumLinksResolved === datumLinksTotal ? 'COMPLETE' : 'NEEDS_REVIEW') : 'UNCONFIRMED_ABSENT',
+      assertionLabel: spec.gdts.length ? (datumLinksResolved === datumLinksTotal ? '完整检查 (COMPLETE)' : '存在冲突待复核') : '未检出 (待确认无GD&T)',
+      evidence: spec.gdts.length ? `解码 ${spec.gdts.length} 处公差框 · 基准闭环 ${datumLinksResolved}/${datumLinksTotal}` : '未检测到多格公差框；若原图含栅格/非标符号建议人工目视确认'
+    },
+    {
+      zone: '表面粗糙度符号区',
+      method: '文字流 Ra/Rz 匹配 + 邻近特征绑定',
+      readability: isVector ? '文字可读（纯转曲▽符号需核实）' : '栅格符号受限',
+      assertion: spec.roughness.length ? 'PARTIAL' : 'UNCONFIRMED_ABSENT',
+      assertionLabel: spec.roughness.length ? '已提取·关系待确认' : '未检出·不可直判缺失',
+      evidence: spec.roughness.length ? `提取 ${spec.roughness.length} 处粗糙度，需人工确认功能面角色与适用范围` : '遵循“未识别到 ≠ 原图未标注”：纯图形转曲▽符号建议人工抽核'
+    },
+    {
+      zone: '技术要求段落区',
+      method: isVector ? '文字流/未覆盖笔划连通域整块OCR + 8要素拆解' : '段落 OCR',
+      readability: ocrCnt > 0 ? `含 ${ocrCnt} 项转曲笔划 OCR 恢复` : '矢量文本直接可读',
+      assertion: structuredNotes.length ? (ocrCnt > 0 ? 'PARTIAL' : 'COMPLETE') : 'UNCONFIRMED_ABSENT',
+      assertionLabel: structuredNotes.length ? (ocrCnt > 0 ? 'OCR恢复·建议复核' : '完整检查 (COMPLETE)') : '未检出段落',
+      evidence: structuredNotes.length ? `结构化拆解 ${structuredNotes.length} 条条款（对象/参数/单位/条件/验收准则/标准/阶段）` : '图面未提取到《技术要求》段落块'
+    }
+  ];
+
+  // 5) 6-Zone Drawing Extraction Completeness Checklist (what IS on the PDF!)
   const zoneChecks = [
-    { name: '标题栏元数据', pct: Math.round((coreHit / 5) * 100), detail: `核心字段 ${coreHit}/5 完整提取（图号/名称/材料/比例/版本）`, state: coreHit === 5 ? 'full' : 'partial' },
+    { name: '标题栏元数据', pct: Math.round((coreHit / 5) * 100), detail: `核心字段 ${coreHit}/5 完整提取（图号/名称/材料/比例/版本 · 页次 ${m.sheetPage || '1/1'}）`, state: coreHit === 5 ? 'full' : 'partial' },
     { name: '尺寸与公差语法', pct: dimParseRate, detail: `结构化解析 ${spec.dimensions.length} 项（双行 ${dimBreakdown.asymmetric} · 对称 ${dimBreakdown.symmetric} · ISO代号 ${dimBreakdown.isoZone} · 单边极限 ${dimBreakdown.unilateral} · 理论/参考 ${dimBreakdown.theoretical + dimBreakdown.reference}）`, state: dimParseRate >= 90 ? 'full' : 'partial' },
-    { name: '形位公差与基准链', pct: datumLinksTotal > 0 ? Math.round((datumLinksResolved / datumLinksTotal) * 100) : (spec.gdts.length ? 100 : 100), detail: spec.gdts.length ? `解码 ${spec.gdts.length} 处公差框 · 定义基准 [${spec.datumsDefined.map(d => d.letter).join(',') || '无'}] · 基准引用闭环 ${datumLinksResolved}/${datumLinksTotal}` : '当前图面无形位公差框', state: datumLinksResolved === datumLinksTotal ? 'full' : 'warn' },
-    { name: '技术要求语义拆解', pct: structuredNotes.length ? 100 : 0, detail: structuredNotes.length ? `已拆解 ${structuredNotes.length} 条条款（覆盖 ${[...new Set(structuredNotes.map(n => n.reqType))].slice(0, 3).join('、')}）` : '图面未提取到技术要求段落', state: structuredNotes.length ? 'full' : 'partial' },
-    { name: '版本履历与变更追踪', pct: m.revisions.length ? 100 : (m.revision ? 80 : 0), detail: m.revisions.length ? `提取 ${m.revisions.length} 条历史修订记录（最新 Rev ${m.revisions[m.revisions.length - 1].rev || m.revision}）` : `单版本标识（Rev ${m.revision || '未标'}），无多行变更表`, state: m.revisions.length ? 'full' : 'partial' },
-    { name: '标注 ↔ 要素候选关联', pct: feats.length ? Math.min(100, Math.round(((spec.gdts.filter(g => g.targetFeatureId).length + spec.roughness.filter(r => r.targetFeature).length + feats.length) / (spec.gdts.length + spec.roughness.length + feats.length)) * 100)) : 0, detail: `已构建 ${feats.length} 个几何特征候选与 ${relations.length} 条图面关联连线`, state: 'candidate' }
+    { name: '形位公差与基准链', pct: datumLinksTotal > 0 ? Math.round((datumLinksResolved / datumLinksTotal) * 100) : 100, detail: spec.gdts.length ? `解码 ${spec.gdts.length} 处公差框 · 定义基准 [${spec.datumsDefined.map(d => d.letter).join(',') || '无'}] · 基准引用闭环 ${datumLinksResolved}/${datumLinksTotal}` : '当前图面未检出形位公差框', state: datumLinksResolved === datumLinksTotal ? 'full' : 'warn' },
+    { name: '技术要求 8 要素拆解', pct: structuredNotes.length ? 100 : 0, detail: structuredNotes.length ? `已拆解 ${structuredNotes.length} 条条款（覆盖 ${[...new Set(structuredNotes.map(n => n.reqType))].slice(0, 3).join('、')}）` : '图面未提取到技术要求段落', state: structuredNotes.length ? 'full' : 'partial' },
+    { name: '版本履历与视图标识', pct: m.revisions.length ? 100 : (m.revision ? 80 : 0), detail: `${m.revisions.length ? `修订记录 ${m.revisions.length} 行` : `单版本 ${m.revision || '未标'}`} · 视图/剖视标识 ${viewsDetected.length} 处${viewsDetected.length ? `（${viewsDetected.map(v => v.name).join('、')}）` : ''}`, state: m.revisions.length ? 'full' : 'partial' },
+    { name: '标注 ↔ 要素候选关联', pct: feats.length ? Math.min(100, Math.round(((spec.gdts.filter(g => g.targetFeatureId).length + spec.roughness.filter(r => r.targetFeature).length + feats.length) / (spec.gdts.length + spec.roughness.length + feats.length)) * 100)) : 0, detail: `已构建 ${feats.length} 个 V0.3 工程事实对象与 ${relations.length} 条图面关联连线`, state: 'candidate' }
   ];
   const overallExtractionPct = Math.round(zoneChecks.slice(0, 5).reduce((s, z) => s + z.pct, 0) / 5);
 
-  // 6) 8-Dimension Information Readiness Breakdown (Schema V0.3 Chapter 2.1 — Transparently separating PDF Extracted vs Needs Confirm vs External Needed!)
+  // 6) 8-Dimension Information Readiness Breakdown (Schema V0.3 Chapter 2.1)
   const hasRoughnessUnconfirmed = spec.roughness.some(r => r.functionalRole === 'UNCONFIRMED');
   const eightDims = [
-    { name: '信息完整性', extracted: coreHit === 5 ? 90 : Math.round(coreHit * 18), confirm: 10, external: 0, note: `图栏 ${coreHit}/5 + 修订表 ${m.revisions.length} 行已提取` },
-    { name: '制图规范性', extracted: 70, confirm: 20, external: 10, note: '投影声明、理论框、参考尺寸与基准语法已提取；引线箭头与线宽需人工复核' },
-    { name: '尺寸与公差', extracted: dimParseRate >= 90 ? 80 : 60, confirm: 15, external: 5, note: `尺寸极限、ISO查表、9类GD&T与未注公差已解析；${hasRoughnessUnconfirmed ? '表面功能角色待确认' : '局部边界已核验'}` },
-    { name: '材料与工艺', extracted: (m.material && structuredNotes.length) ? 65 : 35, confirm: 15, external: 20, note: '材料牌号与技术要求条款已拆解；热处理/镀层前后的加工余量规范需外部工艺文件' },
-    { name: '可制造与可检验', extracted: 50, confirm: 20, external: 30, note: '孔径/气泡连号/超严公差已提取；实际机台 Cpk 与检具 MSA 需质量工艺资料' },
-    { name: '设计合理性', extracted: 35, confirm: 30, external: 35, note: '单图尺寸与粗糙度已就绪；功能面意图、载荷工况与三维尺寸链需设计输入' },
-    { name: '跨图与跨文档', extracted: 30, confirm: 20, external: 50, note: '已支持上传配合件算轴孔间隙与跨版本 Semantic Diff；BOM 与标准件目录需外部导入' },
-    { name: '质量风险与闭环', extracted: 25, confirm: 15, external: 60, note: '已生成可定位问题清单与偏离放行台账；DFMEA / 8D 历史失效库需质量文档接入' }
+    { name: '信息完整性', candRules: 7, extracted: coreHit === 5 ? 90 : Math.round(coreHit * 18), confirm: 10, external: 0, note: `图栏 ${coreHit}/5 + 页次(${m.sheetPage || '1/1'}) + 修订表 ${m.revisions.length} 行已提取` },
+    { name: '制图规范性', candRules: 49, extracted: 68, confirm: 22, external: 10, note: `已采集粗/细/虚线图元、投影声明、理论框与 ${viewsDetected.length} 处视图标识；引线落点与字体规范待复核` },
+    { name: '尺寸与公差', candRules: 64, extracted: dimParseRate >= 90 ? 80 : 60, confirm: 15, external: 5, note: `尺寸极限、单边边界、单位来源、ISO查表与9类GD&T已解析；${hasRoughnessUnconfirmed ? '表面功能角色待确认' : '局部关系可逐项确认'}` },
+    { name: '材料与工艺', candRules: 2, extracted: (m.material && structuredNotes.length) ? 65 : 35, confirm: 15, external: 20, note: '材料牌号与技术要求 8 要素已拆解；交付状态及处理前后尺寸阶段需外部工艺文件' },
+    { name: '可制造与可检验', candRules: 5, extracted: 50, confirm: 20, external: 30, note: '孔径/孔深、气泡连号与超严公差已提取；机台实际 Cpk 与检具 MSA 需质量工艺资料' },
+    { name: '设计合理性', candRules: 1, extracted: 35, confirm: 30, external: 35, note: '单图尺寸与粗糙度已就绪；功能面意图、载荷工况与三维尺寸链需设计输入' },
+    { name: '跨图与跨文档', candRules: 7, extracted: contextState.mateLoaded || contextState.diffLoaded ? 55 : 30, confirm: 20, external: contextState.mateLoaded || contextState.diffLoaded ? 25 : 50, note: '支持上传配合件算微米级间隙与跨版本 Semantic Diff；装配 BOM 与标准件目录需外部导入' },
+    { name: '质量风险与闭环', candRules: 10, extracted: 25, confirm: 15, external: 60, note: '已生成可定位问题清单与偏离放行台账；DFMEA / 控制计划 / 8D 失效库需质量文档接入' }
   ];
 
-  // Dynamic external supplement checklist (only concise, high-relevance items)
-  const externalNeeds = [];
-  if (hasRoughnessUnconfirmed) externalNeeds.push({ item: '关键表面功能角色确认', why: '单张 2D 图无法直接推定圆柱面是否为轴承安装面/密封面，需工程师确认后再判定 Ra 上限', owner: '设计工程师' });
-  if (spec.dimensions.some(d => d.tolType === 'iso_zone' || d.prefix === '⌀')) externalNeeds.push({ item: '配合件图纸与目标间隙规范', why: '可在「跨图配合 / 版本对比」中上传对应配合孔/轴 PDF，自动执行微米级间隙校核', owner: '设计 / PLM' });
-  externalNeeds.push({ item: '企业正式 Checklist 与项目标准配置', why: '将当前演示阈值（DEMO-SPEC-001）替换为企业正式批准的标准版本与限值', owner: '标准化 / 质量' });
-  externalNeeds.push({ item: '工艺能力 (Cpk) 与 DFMEA / 控制计划', why: '用于确认超严公差可制造性及特殊特性风险闭环（单张 PDF 本身不包含）', owner: '工艺 / 研发质量' });
+  // 7) Full 10-Category External Context Pack Checklist (Schema V0.3 Chapter 04 — Page 10)
+  const externalNeeds = [
+    { item: '功能面与设计意图', minInfo: '轴承安装面/密封面/定位面角色、基准选择目的、目标间隙', supports: '功能面规格、基准合理性、尺寸链', owner: '设计工程师', ready: confirmedRoleCount > 0 },
+    { item: '配合件图纸与装配 BOM', minInfo: '配合件图号/版本、装配位置、配合双方特征、标准件/外购件身份', supports: '跨图配合间隙、跨图一致性', owner: '设计 / PLM', ready: !!contextState.mateLoaded },
+    { item: '历史版本与变更单 (ECN/ECR)', minInfo: '历史对照版 PDF、影响特征清单、变更授权与整改闭环记录', supports: '跨版本 Semantic Diff 与回归复审', owner: '研发 / PLM', ready: !!contextState.diffLoaded },
+    { item: '项目评审 Checklist', minInfo: '适用零件族、正式检查项、严重度分级、必需证据与人工职责', supports: '确定八维评审范围与验收口径', owner: '研发 / 质量', ready: false },
+    { item: '项目标准配置及企业规范', minInfo: '国标/企标有效版本、冲突优先顺序、项目合格限值依据', supports: '替换演示阈值 (DEMO-SPEC-001)', owner: '标准化 / 客户接口', ready: false },
+    { item: '轴承及其他标准件目录', minInfo: '确切型号、外圈/内圈公差、推荐配合、轴肩圆角与安装要求', supports: '轴承配合、轴肩圆角与装配校核', owner: '设计 / 采购 / 供应商', ready: false },
+    { item: '设计工况与性能要求', minInfo: '载荷、转速、温升、寿命、介质环境、润滑与允许变形/噪声', supports: '热变形间隙补偿与运行状态校核', owner: '产品设计 / 试验', ready: false },
+    { item: '工艺路线与制造能力', minInfo: '实际加工工序、设备/刀具能力、材料交付状态、Cpk 数据', supports: '深孔径深比、薄壁、超严公差经济性', owner: '工艺 / 制造 / 供应商', ready: false },
+    { item: '材料及表面处理规范', minInfo: '牌号执行标准、交付态、热处理/镀层工艺与处理前后尺寸约定', supports: '材料适用性与处理前后尺寸阶段消歧', owner: '材料 / 工艺 / 供应商', ready: false },
+    { item: '质量风险与验证记录', minInfo: 'DFMEA/PFMEA、特殊特性、控制计划、MSA、8D 及试验批准记录', supports: '特殊特性控制与质量闭环验证', owner: '质量 / 试验 / 计量', ready: false }
+  ];
+
+  // 8) Six Single-2D-Drawing Guardrail Boundaries (Page 11)
+  const judgmentBoundaries = [
+    '精密圆柱面 ≠ 自动推定为轴承安装面；邻近 Ra ≠ 必然作用于该表面（须工程师确认）。',
+    '两张图纸中直径相近的特征 ≠ 自动互为配合件（须装配 BOM 或人工配对锁定版本）。',
+    '公差数值偏小 ≠ 一定不可制造；公差较大 ≠ 必然满足功能（须结合工艺能力与工况）。',
+    '图纸写明材料/热处理/防腐条款 ≠ 实物已达成合规（须检验与试验记录闭环）。',
+    '图纸写明 RoHS/REACH 或气密要求 ≠ 已有第三方符合性证据。',
+    '常温名义机械间隙为正 ≠ 运行温升/载荷变形下无干涉或电磁性能达标。'
+  ];
+
+  // 9) Rule Execution Maturity Funnel (Page 4 §1.1 & Page 12 §5.3)
+  const executedCount = review?.results?.length || 0;
+  const maturitySummary = {
+    kb2DCandidates: 135,
+    workbenchImplemented: 17,
+    currentExecuted: executedCount,
+    needsHumanConfirm: (review?.counts?.UNKNOWN || 0) + relationRecords.filter(r => r.status === 'candidate').length
+  };
 
   return {
     overallExtractionPct,
     zones,
+    viewsDetected,
     relations,
+    relationRecords,
+    sixRelations,
     structuredNotes,
     dimBreakdown,
     zoneChecks,
+    coverageAssertions,
     eightDims,
     externalNeeds,
+    judgmentBoundaries,
+    maturitySummary,
     vecStats,
     datumLinksTotal,
     datumLinksResolved
@@ -1657,7 +1949,7 @@ export function computeCompletenessReport(edm, review, preflight = null) {
 }
 
 // 7. Export Human-Readable Markdown Audit Report for Current Drawing
-export function exportReviewMarkdown(edm, review) {
+export function exportReviewMarkdown(edm, review, completeness = null) {
   const m = edm.L2_Specifications.metadata;
   const c = review.counts;
   const gateText = {
@@ -1667,15 +1959,34 @@ export function exportReviewMarkdown(edm, review) {
   }[review.overallGate] || review.overallGate;
 
   const lines = [
-    `# CAD 工程图纸智能审核问题报告`,
+    `# CAD 工程图纸智能审核与信息提取报告`,
     ``,
     `- **图纸文件**：${m.docName || '未命名图纸'}`,
-    `- **零件信息**：${m.partName || '未标'} ｜ 图号：${m.drawingNo || m.partCode || '未标'} ｜ 材料：${m.material || '未标'} ｜ 版本：${m.revision || '未标'}`,
+    `- **零件信息**：${m.partName || '未标'} ｜ 图号：${m.drawingNo || m.partCode || '未标'} ｜ 材料：${m.material || '未标'} ｜ 版本：${m.revision || '未标'} ｜ 页次：${m.sheetPage || '1/1'}`,
     `- **解析预检**：${edm.L1_Observation.primaryMode} ｜ 推断图幅：${m.sheetSize || '未知'} ｜ 提取条目：${edm.L1_Observation.totalItems} 项 ｜ 零件类型：${edm.L5_Context.partFamilyLabel}`,
     `- **综合门禁结论**：${gateText}`,
-    `- **审核统计**：不通过 (FAIL) **${c.FAIL}** 项 ｜ 风险提示 (WARNING) **${c.WARNING}** 项 ｜ 待人工确认 (UNKNOWN) **${c.UNKNOWN}** 项 ｜ 通过 (PASS) **${c.PASS}** 项 ｜ 自动化规则覆盖率 **${review.autoCoveragePct}%**`,
+    `- **审核统计**：不通过 (FAIL) **${c.FAIL}** 项 ｜ 风险提示 (WARNING) **${c.WARNING}** 项 ｜ 待人工确认 (UNKNOWN) **${c.UNKNOWN}** 项 ｜ 通过 (PASS) **${c.PASS}** 项 ｜ 本工作台已实现规则执行覆盖率 **${review.autoCoveragePct}%**（执行 ${review.results.length} 条）`,
     ``
   ];
+
+  if (completeness) {
+    lines.push(`## 信息提取完整度与覆盖证据断言（单图完整度 ${completeness.overallExtractionPct}%）`, ``);
+    lines.push(`| 区域 | 解析方法 | 覆盖断言 | 可验证证据 |`);
+    lines.push(`| :--- | :--- | :--- | :--- |`);
+    for (const ca of completeness.coverageAssertions || []) {
+      lines.push(`| ${ca.zone} | ${ca.method} | ${ca.assertionLabel} | ${ca.evidence} |`);
+    }
+    lines.push(``);
+    if (completeness.structuredNotes?.length) {
+      lines.push(`### 《技术要求》8 要素结构化拆解`, ``);
+      lines.push(`| 条款 | 要求类型 | 对象 | 参数与单位 | 条件与验收准则 | 引用标准 | 工序阶段 |`);
+      lines.push(`| :--- | :--- | :--- | :--- | :--- | :--- | :--- |`);
+      for (const n of completeness.structuredNotes) {
+        lines.push(`| ${n.clauseNo != null ? '#' + n.clauseNo : '条款'} | ${n.reqType} | ${n.target} | ${n.parameters} (${n.unit}) | ${n.condition} / ${n.acceptance} | ${n.standardRef} | ${n.processStage} |`);
+      }
+      lines.push(``);
+    }
+  }
 
   const sections = [
     ['一、必改问题（不通过 · FAIL）', review.results.filter(r => r.status === 'FAIL')],
