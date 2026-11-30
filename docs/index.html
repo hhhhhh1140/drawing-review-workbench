@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#182425"><title>图析 · CAD 图纸智能审图工作台</title><meta name="description" content="纯浏览器端上传 CAD 工程图 PDF，自动解析矢量尺寸、形位公差、图栏与技术要求，并在下方生成详细审核问题报告与原图定位。"><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css?v=20261130b"></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#182425"><title>图析 · CAD 图纸智能审图与本体解析工作台</title><meta name="description" content="纯浏览器端上传 CAD 工程图 PDF，融合 V2 工程本体知识图谱，自动解析矢量尺寸、形位公差、料号变体与多跳工程关系，输出审核问题报告与 V2 本体子图。"><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css?v=20261130c"></head>
 <body>
 <header class="top">
   <div class="brand"><img src="mark.svg" width="32" height="32" alt=""><strong>图析</strong></div>
   <span class="divider"></span>
-  <span class="workspace">CAD 工程图智能解析与审核工作台</span>
+  <span class="workspace">CAD 工程图智能解析 · V2 本体图谱审图工作台</span>
   <div class="grow"></div>
   <span class="private"><i data-icon="shield"></i>纯本地运行 · 图纸不上传服务器</span>
+  <button id="exportKgJson" class="topbtn"><i data-icon="download"></i>导出 V2 本体子图 (.json)</button>
   <button id="exportMd" class="topbtn"><i data-icon="notes"></i>导出问题报告 (.md)</button>
   <button id="export" class="topbtn"><i data-icon="download"></i>导出 JSON</button>
 </header>
@@ -95,6 +96,7 @@
     <div class="rephead">
       <div class="reptabs" role="tablist" aria-label="报告视图切换">
         <button class="reptab active" data-reptab="report" role="tab" aria-selected="true">详细审核问题报告</button>
+        <button class="reptab" data-reptab="ontology" role="tab" aria-selected="false">本体图谱语义增强 (KG V2) <span id="ontTabBadge" class="tabpill">—</span></button>
         <button class="reptab" data-reptab="completeness" role="tab" aria-selected="false">信息提取完整度全景 <span id="compTabBadge" class="tabpill">—</span></button>
         <button class="reptab" data-reptab="edm" role="tab" aria-selected="false">参数与公差明细 (EDM)</button>
         <button class="reptab" data-reptab="tools" role="tab" aria-selected="false">跨图配合 / 版本对比</button>
@@ -108,11 +110,16 @@
     <!-- Tab 1 (Default): Full Detailed Issue Report for Current Drawing -->
     <div id="tab-report" class="tabbody">
       <div id="demoHintBar" class="demohint" hidden>
-        <span>当前加载的是内置示例图纸。直接拖入或点击右上角 <b>「上传 PDF / 图纸」</b>，系统会自动解析并在此生成你图纸的专属详细审核问题报告与完整度图谱。</span>
+        <span>当前加载的是内置示例图纸。直接拖入或点击右上角 <b>「上传 PDF / 图纸」</b>，系统会自动解析并结合 V2 工程本体知识图谱生成审核问题报告、多跳装配关系与完整度图谱。</span>
       </div>
       <div id="extractPulseBar" class="pulsebar" hidden></div>
       <div id="reportBanner" class="repbanner"></div>
       <div id="reportDetailBody" class="repdetail"></div>
+    </div>
+
+    <!-- Tab 1.5: V2 Engineering Ontology Multi-Hop Intelligence & Subgraph -->
+    <div id="tab-ontology" class="tabbody" hidden>
+      <div id="ontologyPanel" class="ontpanel"></div>
     </div>
 
     <!-- Tab 2: Visual Extraction Completeness & Evidence Boundaries Dashboard -->
@@ -169,12 +176,12 @@
     <!-- Tab 4: Audit Rule Ledger & Standards Reference -->
     <div id="tab-rules" class="tabbody" hidden>
       <div class="rulesnote">
-        本工作台采用 <b>六阶段 CAD 矢量图元解析 + 靶向局部 OCR</b> 提取图纸，再由 <b>五层 EDM 工程事实模型</b> 驱动以下确定性审核规则。所有「模拟专业阈值」均已标明 <code>DEMO-SPEC-001</code>，不冒充法定国标条款；所有缺失上下文或未确认功能角色的项均输出 <code>UNKNOWN</code>，不武断误报。
+        本工作台采用 <b>六阶段 CAD 矢量图元/CTM 矩阵解析 + AIGDT 工程符号解码 + 靶向局部 OCR</b> 提取图纸，再由 <b>五层 EDM 工程事实模型 + 六层 V2 工程本体知识图谱（37 类 · 44 关系 · 263 受控实体）</b> 联合驱动确定性几何规则与多跳本体图模式推理。所有企业规范（<code>QMS-MI164-01 DRB</code>）、国家标准、历史失效库（<code>JC-CASE</code>）与模拟阈值（<code>DEMO-SPEC-001</code>）均严格区分溯源；缺失跨图配合或试验报告的项保守输出 <code>UNKNOWN</code>，杜绝假阳性误报。
       </div>
       <div id="ruleCatalogPanel" class="catalogpanel"></div>
     </div>
   </section>
 </main>
 <div id="toast" role="status"></div>
-<script type="module" src="app.js?v=20261130b"></script>
+<script type="module" src="app.js?v=20261130c"></script>
 </body></html>

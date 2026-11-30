@@ -1,5 +1,7 @@
-// Engineering Drawing Model (5-Layer EDM) + Standards-Driven Design Review Engine
+// Engineering Drawing Model (6-Layer Ontology-Enriched EDM) + Standards & V2 KG Design Review Engine
 // Pure ES module (runs identically in Browser and Node.js CLI). Zero external dependencies.
+import { UNIFIED_KG_V2, enrichWithOntology, evaluateOntologyRulesOnEDM } from './ontology-kg.js';
+export { UNIFIED_KG_V2, enrichWithOntology, evaluateOntologyRulesOnEDM };
 
 // 1. Official Standards Index & Rule Governance Metadata
 export const STANDARDS_INDEX = {
@@ -114,6 +116,94 @@ export const STANDARDS_INDEX = {
     priority: 'P1',
     sourceType: 'standard_index',
     url: 'https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=B67C911CB44AD61096553E6F2EFE5EE2'
+  },
+  'GB/T 4208-2017': {
+    code: 'GB/T 4208-2017',
+    title: '外壳防护等级 (IP 代码)',
+    category: '04 产品安全与环保国标 (KG V2)',
+    priority: 'P0',
+    sourceType: 'kg_national_standard',
+    url: 'https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=EF06BA2A83CA28F90AD1DC6A76F2BF10'
+  },
+  'GB/T 30512-2014': {
+    code: 'GB/T 30512-2014',
+    title: '汽车禁用物质要求',
+    category: '04 产品安全与环保国标 (KG V2)',
+    priority: 'P0',
+    sourceType: 'kg_national_standard',
+    url: 'https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=7AC5C52C44B73B1DA1F0B35DE79A73AF'
+  },
+  'GB/T 18488-2024': {
+    code: 'GB/T 18488-2024',
+    title: '电动汽车用驱动电机系统',
+    category: '04 产品安全与环保国标 (KG V2)',
+    priority: 'P0',
+    sourceType: 'kg_national_standard',
+    url: ''
+  },
+  'GB 11552-2009': {
+    code: 'GB 11552-2009',
+    title: '乘用车内部凸出物 (电动车窗防夹)',
+    category: '04 产品安全与环保国标 (KG V2)',
+    priority: 'P0',
+    sourceType: 'kg_national_standard',
+    url: ''
+  },
+  'QMS-MI164-01 (DRB §5.7.2.2)': {
+    code: 'QMS-MI164-01 (DRB §5.7.2.2)',
+    title: '摇窗电机设计手册 DRB-减速箱 · 密封圈材料规范',
+    category: '06 企业设计规范 DRB (KG V2)',
+    priority: 'P0',
+    sourceType: 'enterprise_standard',
+    url: ''
+  },
+  'QMS-MI164-01 (DRB §5.1.3.1)': {
+    code: 'QMS-MI164-01 (DRB §5.1.3.1)',
+    title: '摇窗电机设计手册 DRB-减速箱 · 齿轮盒材料规范',
+    category: '06 企业设计规范 DRB (KG V2)',
+    priority: 'P0',
+    sourceType: 'enterprise_standard',
+    url: ''
+  },
+  'QMS-MI164-01 (DRB §5.1.5.3)': {
+    code: 'QMS-MI164-01 (DRB §5.1.5.3)',
+    title: '摇窗电机设计手册 DRB-减速箱 · ▲轴间中心距规范',
+    category: '06 企业设计规范 DRB (KG V2)',
+    priority: 'P0',
+    sourceType: 'enterprise_standard',
+    url: ''
+  },
+  'DW303101 注记5': {
+    code: 'DW303101 注记5',
+    title: 'V28 大壳技术要求 · 专用治具浸水气密检验规范',
+    category: '06 企业设计规范 DRB (KG V2)',
+    priority: 'P1',
+    sourceType: 'enterprise_standard',
+    url: ''
+  },
+  'QMS-MI164-01 (DRB §5.7.4 / §5.2.14.2)': {
+    code: 'QMS-MI164-01 (DRB §5.7.4 / §5.2.14.2)',
+    title: '摇窗电机设计手册 DRB-减速箱 · O形圈预拉伸与压缩率规范',
+    category: '06 企业设计规范 DRB (KG V2)',
+    priority: 'P0',
+    sourceType: 'enterprise_standard',
+    url: ''
+  },
+  'JC-CASE-07 / ECN231030004': {
+    code: 'JC-CASE-07 / ECN231030004',
+    title: '失效分析经验库 #7 · 斜齿轮 Ø27 动态密封面异音整改闭环',
+    category: '07 历史失效经验库 & ECN (KG V2)',
+    priority: 'P0',
+    sourceType: 'historical_case',
+    url: ''
+  },
+  'JC-CASE-11 / ECN-260702002': {
+    code: 'JC-CASE-11 / ECN-260702002',
+    title: '失效分析经验库 #11 · 橡胶件油脂膨胀禁忌 (禁用 EPDM)',
+    category: '07 历史失效经验库 & ECN (KG V2)',
+    priority: 'P0',
+    sourceType: 'historical_case',
+    url: ''
   },
   'DEMO-SPEC-001': {
     code: 'DEMO-SPEC-001',
@@ -259,19 +349,19 @@ export function parseDimensionSpec(item) {
     balloons
   };
 
-  // Reference dimension in parentheses: e.g. "(⌀48.0)", "(33)"
-  const refMatch = raw.match(/^[（(]\s*([ØΦφ⌀RrMm])?\s*(\d+(?:\.\d+)?)\s*(°|mm)?\s*(.*)[)）]$/i);
+  // Reference dimension in parentheses: e.g. "(⌀48.0)", "(33)", "(4-R3.50)"
+  const refMatch = raw.match(/^[（(]\s*(?:(\d{1,2})\s*[-×xX]\s*)?([ØΦφ⌀RrMm])?\s*(\d+(?:\.\d+)?)\s*(°|mm)?\s*(.*?)[)）]$/i);
   if (refMatch) {
-    const hasExtraTol = /[±+\-−/]/.test(refMatch[4] || '');
-    const isAng = refMatch[3] === '°';
+    const hasExtraTol = /[±+\-−/]/.test(refMatch[5] || '');
+    const isAng = refMatch[4] === '°';
     return {
       ...baseObj,
       kind: 'dimension',
-      quantity: 1,
-      prefix: refMatch[1] ? (/[ØΦφ⌀]/.test(refMatch[1]) ? '⌀' : refMatch[1].toUpperCase()) : '',
-      nominal: +refMatch[2],
+      quantity: refMatch[1] ? +refMatch[1] : 1,
+      prefix: refMatch[2] ? (/[ØΦφ⌀]/.test(refMatch[2]) ? '⌀' : refMatch[2].toUpperCase()) : '',
+      nominal: +refMatch[3],
       unit: isAng ? 'deg' : 'mm',
-      unitSource: refMatch[3] ? `局部显式标注 (${refMatch[3]})` : '图纸默认声明 (mm)',
+      unitSource: refMatch[4] ? `局部显式标注 (${refMatch[4]})` : '图纸默认声明 (mm)',
       isAngular: isAng,
       tolType: 'reference',
       hasInvalidRefTol: hasExtraTol
@@ -518,21 +608,27 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
   const findBasic = re => basic.find(b => re.test(b.label) && String(b.value || '').trim())?.value?.trim() || '';
   const findBasicItem = re => basic.find(b => re.test(b.label) && String(b.value || '').trim()) || null;
 
+  const variantItems = items.filter(i => i.variantSpec);
+  const rawPartCode = findBasic(/零件编码|CODE/i);
+  const resolvedPartCode = (variantItems.length && (!rawPartCode || /左上表/.test(rawPartCode)))
+    ? `${variantItems.map(v => v.variantSpec.code).join(' / ')}${rawPartCode ? ` (${rawPartCode})` : ''}`
+    : rawPartCode;
+
   const metadata = {
     docName: doc?.name || '',
     partName: findBasic(/零件名称|品名|PART\s*NAME/i),
     partNameItem: findBasicItem(/零件名称|品名|PART\s*NAME/i),
     drawingNo: findBasic(/图纸编号|图号|DWG|DRAWING/i),
     drawingNoItem: findBasicItem(/图纸编号|图号|DWG|DRAWING/i),
-    partCode: findBasic(/零件编码|CODE/i),
+    partCode: resolvedPartCode,
     material: findBasic(/材料|材质|MATERIAL/i),
     materialItem: findBasicItem(/材料|材质|MATERIAL/i),
     scale: findBasic(/比例|SCALE/i),
     scaleItem: findBasicItem(/比例|SCALE/i),
-    revision: findBasic(/2D\s*版本|^版本$|REVISION|2D\s*REV/i) || findBasic(/版本|REV/i),
-    revisionItem: findBasicItem(/2D\s*版本|^版本$|REVISION|2D\s*REV/i) || findBasicItem(/版本|REV/i),
-    rev3D: findBasic(/3D\s*版本|3D\s*REV/i),
-    rev3DItem: findBasicItem(/3D\s*版本|3D\s*REV/i),
+    revision: findBasic(/二维图版本|2D\s*版本|^版本$|REVISION|2D\s*REV/i) || findBasic(/版本|REV/i),
+    revisionItem: findBasicItem(/二维图版本|2D\s*版本|^版本$|REVISION|2D\s*REV/i) || findBasicItem(/版本|REV/i),
+    rev3D: findBasic(/三维模型版本|3D\s*版本|3D\s*REV/i),
+    rev3DItem: findBasicItem(/三维模型版本|3D\s*版本|3D\s*REV/i),
     titleGenTol: findBasic(/未注.*公差|无指示.*公差|一般公差|GENERAL\s*TOL/i),
     titleGenTolItem: findBasicItem(/未注.*公差|无指示.*公差|一般公差|GENERAL\s*TOL/i),
     placeholderItems: basic.filter(b => /#[A-Za-z0-9_]+#|待定|TBD|\?\?\?/i.test(b.value)),
@@ -587,11 +683,12 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
   const hasGeneralFilletChamfer = /未注(?:圆角|倒角)|SHARP\s*EDGES\s*\d|CHAMFER|R\s*\d+(?:\.\d+)?/i.test(allNotesText);
   const hasBurrClause = /毛刺|毛口|飞边|锐边|DEBURR|SHARP\s*EDGES/i.test(allNotesText);
 
-  // L5 Part Family Inference
+  // L5 Part Family Inference (Ontology-aware domain classification)
   const nameAndMat = `${metadata.docName} ${metadata.partName} ${metadata.material}`;
   let partFamily = 'general_machined';
-  if (/轴(?!承座|承端盖)|SHAFT|SPINDLE|ROTOR/i.test(metadata.partName || metadata.docName)) partFamily = 'motor_shaft';
-  else if (/轴承座|端盖|机壳|壳体|HOUSING|BRACKET|COVER|FLANGE/i.test(metadata.partName || metadata.docName)) partFamily = 'housing_cover';
+  if (/O\s*环|O形圈|密封圈|防水圈|油封|NBR|EPDM|FKM|硅橡胶/i.test(nameAndMat)) partFamily = 'elastomer_seal';
+  else if (/轴(?!承座|承端盖)|SHAFT|SPINDLE|ROTOR/i.test(metadata.partName || metadata.docName)) partFamily = 'motor_shaft';
+  else if (/轴承座|端盖|机壳|壳体|大壳|小壳|HOUSING|BRACKET|COVER|FLANGE|BDJ3|SGCD|SPCC/i.test(nameAndMat)) partFamily = 'housing_cover';
   else if (/齿轮|蜗轮|蜗杆|GEAR|PINION|WORM/i.test(metadata.partName || metadata.docName)) partFamily = 'gear';
   else if (/PA66|PBT|POM|ABS|PC|PP|PEEK|注塑|塑料/i.test(nameAndMat)) partFamily = 'plastic_molded';
   else if (/板|支架|PLATE|MOUNT/i.test(metadata.partName || metadata.docName)) partFamily = 'plate_bracket';
@@ -678,7 +775,7 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
   const ocrCnt = items.filter(i => i.source === 'OCR').length;
   const coverageComplete = preflight ? preflight.coverageComplete : (items.length > 0 && (pdfCnt > 0 || ocrCnt > 3));
 
-  return {
+  const edmResult = {
     L1_Observation: {
       totalItems: items.length,
       pdfItems: pdfCnt,
@@ -703,9 +800,10 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
     L5_Context: {
       partFamily,
       partFamilyLabel: {
+        elastomer_seal: '弹性体橡胶密封件 (SealingRing)',
         motor_shaft: '电机轴类零件',
-        housing_cover: '壳体/端盖/轴承座类零件',
-        gear: '齿轮传动件',
+        housing_cover: '壳体/端盖/轴承座类零件 (Housing)',
+        gear: '齿轮/蜗杆传动件 (Gear)',
         plastic_molded: '塑料模塑件',
         plate_bracket: '板类/安装支架零件',
         general_machined: '通用机加工零件'
@@ -713,6 +811,8 @@ export function buildEDM(doc, preflight = null, roleOverrides = {}) {
     },
     rawDoc: doc
   };
+  edmResult.L6_Ontology = enrichWithOntology(edmResult);
+  return edmResult;
 }
 
 // 4. Deterministic Engineering Review Rule Engine (16 Core Rules across 6 Dimensions)
@@ -1223,24 +1323,58 @@ export function runDesignReview(edm, { exceptions = {} } = {}) {
   }
 
   // --- Dimension 6: 材料工艺与检验气泡可追溯性 ---
-  // R-MAT-01: Deburr / Sharp edge & Process specification check
-  pushIssue({
-    ruleId: 'R-MAT-01',
-    title: '去毛刺/未注圆角及工艺技术要求完整性',
-    dimension: '材料与工艺',
-    priority: 'P1',
-    standardCode: ctx.partFamily === 'plastic_molded' ? 'GB/T 47067-2026' : 'GB/T 39568-2020',
-    status: (spec.hasBurrClause && spec.hasGeneralFilletChamfer) ? 'PASS' : (spec.hasBurrClause || spec.hasGeneralFilletChamfer ? 'WARNING' : (spec.techNotes.length === 0 ? 'WARNING' : 'WARNING')),
-    actualValue: `技术要求共 ${spec.techNotes.length} 条 · 去毛刺/飞边说明:${spec.hasBurrClause ? '有' : '未见'} · 未注圆角/倒角:${spec.hasGeneralFilletChamfer ? '有' : '未见'}`,
-    requiredValue: '机电零件图纸应明确去毛刺/飞边清理要求及未注圆角/倒角过渡规范，避免应力集中与装配划伤',
-    risk: '电机壳体/轴类残留毛刺脱落进入气隙会导致定转子擦碰、绕组击穿或轴承卡滞',
-    suggestion: (spec.hasBurrClause && spec.hasGeneralFilletChamfer) ? '无需整改' : '建议在《技术要求》中补充“未注圆角/倒角 R0.3~R0.5，去净毛刺飞边”等工艺条款',
-    evidenceItem: spec.techNotes[0]
-  });
-
-  // R-MAT-02: Motor shaft heat treatment / Housing corrosion & RoHS compliance check
   const allNotesJoined = spec.techNotes.map(n => n.value).join('；');
-  if (ctx.partFamily === 'motor_shaft') {
+  // R-MAT-01: Domain-aware process & flash/deburr specification check
+  if (ctx.partFamily === 'elastomer_seal') {
+    const flashDims = spec.dimensions.filter(d => d.tolType === 'limit_max' && d.nominal <= 0.5);
+    const hasDefectClause = /变形|歪斜|缺损|毛边|飞边|气泡|裂纹/.test(allNotesJoined);
+    pushIssue({
+      ruleId: 'R-MAT-01',
+      title: '橡胶密封件合模飞边/错位极限与外观缺陷规范检查',
+      dimension: '材料与工艺',
+      priority: 'P1',
+      standardCode: 'GB/T 39568-2020',
+      status: (flashDims.length > 0 && hasDefectClause) ? 'PASS' : 'WARNING',
+      actualValue: `局部合模飞边/错位上限标注 ${flashDims.length} 处（${flashDims.map(d => d.raw).slice(0, 3).join('、') || '未见'}）· 外观缺陷条款:${hasDefectClause ? '已声明' : '未见'}`,
+      requiredValue: '模压弹性体密封圈须明确分型面飞边/合模错位允许上限（如 0.08 max / 0.20 max）及无缺损歪斜要求',
+      risk: '分型面飞边超差会破坏动静密封接触线导致减速箱进水渗脂',
+      suggestion: (flashDims.length > 0 && hasDefectClause) ? '无需整改' : '建议补充局部放大分型面飞边/错位上限与外观缺陷条款',
+      evidenceItem: flashDims[0]?.item || spec.techNotes[0]
+    });
+  } else {
+    pushIssue({
+      ruleId: 'R-MAT-01',
+      title: '去毛刺/未注圆角及工艺技术要求完整性',
+      dimension: '材料与工艺',
+      priority: 'P1',
+      standardCode: ctx.partFamily === 'plastic_molded' ? 'GB/T 47067-2026' : 'GB/T 39568-2020',
+      status: (spec.hasBurrClause && spec.hasGeneralFilletChamfer) ? 'PASS' : 'WARNING',
+      actualValue: `技术要求共 ${spec.techNotes.length} 条 · 去毛刺/飞边说明:${spec.hasBurrClause ? '有' : '未见'} · 未注圆角/倒角:${spec.hasGeneralFilletChamfer ? '有' : '未见'}`,
+      requiredValue: '机电零件图纸应明确去毛刺/飞边清理要求及未注圆角/倒角过渡规范，避免应力集中与装配划伤',
+      risk: '电机壳体/轴类残留毛刺脱落进入气隙会导致定转子擦碰、绕组击穿或轴承卡滞',
+      suggestion: (spec.hasBurrClause && spec.hasGeneralFilletChamfer) ? '无需整改' : '建议在《技术要求》中补充“未注圆角/倒角 R0.3~R0.5，去净毛刺飞边”等工艺条款',
+      evidenceItem: spec.techNotes[0]
+    });
+  }
+
+  // R-MAT-02: Domain-specific mechanical/surface/environmental specification check
+  if (ctx.partFamily === 'elastomer_seal') {
+    const hasRubberHardness = /IRHD|JIS\s*A|邵氏|Shore|硬度/i.test(allNotesJoined);
+    const hasMechOrCompSet = /拉伸|切断|永久变形|压缩率/i.test(allNotesJoined);
+    pushIssue({
+      ruleId: 'R-MAT-02',
+      title: '橡胶密封件硬度标尺与力学/压缩永久变形性能要求检查',
+      dimension: '材料与工艺',
+      priority: 'P1',
+      standardCode: 'GB/T 39568-2020',
+      status: (hasRubberHardness && hasMechOrCompSet) ? 'PASS' : 'WARNING',
+      actualValue: `橡胶硬度标尺:${hasRubberHardness ? '已标明' : '未见'} · 拉伸/切断/压缩永久变形要求:${hasMechOrCompSet ? '已标明' : '未见'}`,
+      requiredValue: '弹性体密封件应明确成品硬度标尺及允许范围（如 IRHD M / Shore A）以及拉伸强度或高温压缩永久变形指标',
+      risk: '缺少硬度与压缩永久变形约束会导致长期高低温循环后密封回弹力衰减失效',
+      suggestion: (hasRubberHardness && hasMechOrCompSet) ? '无需整改' : '建议补充成品硬度标尺（如 IRHD M）及恒定压缩永久变形技术要求',
+      evidenceItem: spec.techNotes.find(n => /IRHD|硬度|永久变形|拉伸/i.test(n.value)) || meta.materialItem
+    });
+  } else if (ctx.partFamily === 'motor_shaft') {
     const hm = allNotesJoined.match(/(?:HRC|HBW|HV)\s*(\d+(?:\.\d+)?)\s*(?:[~～\-−]\s*(\d+(?:\.\d+)?))?/i) ||
       (edm.rawDoc?.items || []).map(i => i.value).join(' ').match(/(?:HRC|HBW|HV)\s*(\d+(?:\.\d+)?)\s*(?:[~～\-−]\s*(\d+(?:\.\d+)?))?/i);
     const span = (hm && hm[2]) ? Math.abs(+hm[2] - +hm[1]) : 0;
@@ -1300,6 +1434,12 @@ export function runDesignReview(edm, { exceptions = {} } = {}) {
       suggestion: (missingNos.length === 0 && !orphanBalloonItem) ? '无需整改' : `请复核断号气泡【${missingNos.slice(0, 6).join('】【')}】对应特征是否漏标或跳号`,
       evidenceItem: orphanBalloonItem
     });
+  }
+
+  // --- Dimension 7: V2 知识图谱本体关联与跨文档规则推理 (KG V2 Ontology Graph-Pattern Rules) ---
+  if (edm.L6_Ontology) {
+    const kgIssues = evaluateOntologyRulesOnEDM(edm, edm.L6_Ontology);
+    for (const ki of kgIssues) pushIssue(ki);
   }
 
   // Summary Metrics (Strictly separating Coverage vs Accuracy / Pass Rate per Chapter 9.2!)
@@ -1562,7 +1702,31 @@ export function parseTechRequirement(item) {
     if (/浸入水中|水检|压降/.test(body)) conditions.push(body.match(/浸入水中|水检|压降/)[0]);
     const acc = body.match(/不得冒泡|无气泡|无泄漏|不得漏气|压降[^，。；]{0,12}/);
     if (acc) acceptances.push(acc[0]);
-  } else if (/毛刺|毛口|飞边|锐边|裂纹|变形|磕碰|DEBURR|SHARP\s*EDGES/i.test(body)) {
+  } else if (/IRHD|JIS\s*A|成品硬度|拉伸\s*\d|切断时|永久变形|恒定压缩/i.test(body)) {
+    reqType = '弹性体物理与耐老化性能';
+    target = '模压橡胶成品';
+    processStage = '硫化成型后成品检验';
+    const irhd = body.match(/(?:IRHD\s*[A-Z]?法?|JIS\s*A)\s*\d+(?:\.\d+)?\s*[~～\-−]\s*\d+(?:\.\d+)?/i);
+    const force = body.match(/\d+(?:\.\d+)?\s*N\s*(?:min|max)?/i);
+    const comp = body.match(/压缩率\s*\d+%/);
+    const tempDur = body.match(/\d+\s*°?C[^0-9]{0,6}\d+\s*(?:小时|h)/i);
+    const setMax = body.match(/永久变形量?\s*\d+(?:\.\d+)?%\s*(?:max|以下)?/i);
+    if (irhd) { params.push(`硬度 ${irhd[0]}`); units.add('IRHD/Shore'); }
+    if (force) { params.push(`力学载荷 ${force[0]}`); units.add('N'); }
+    if (comp) { conditions.push(comp[0]); units.add('%'); }
+    if (tempDur) { conditions.push(tempDur[0]); units.add('℃·h'); }
+    if (setMax) { acceptances.push(setMax[0]); units.add('%'); }
+    const postDia = body.match(/线径[^0-9⌀]*[⌀]?\d+(?:\.\d+)?\s*[~～]\s*\d+(?:\.\d+)?\s*mm/i);
+    if (postDia) { acceptances.push(postDia[0]); units.add('mm'); }
+  } else if (/壁厚|测量点|关键尺寸|▲/.test(body)) {
+    reqType = '关键几何控制与壁厚要求';
+    target = /壁厚/.test(body) ? '冲压圆筒部/平面部壁厚' : '图面 ▲ 标记关键特性';
+    for (const wm of body.matchAll(/(?:圆筒部|平面部)?壁厚[:：]?\s*\d+(?:\.\d+)?\s*(?:min|max)/gi)) {
+      params.push(wm[0]);
+      units.add('mm');
+    }
+    if (/▲/.test(body)) acceptances.push('纳入特殊特性/CPK重点管控');
+  } else if (/毛刺|毛口|飞边|锐边|裂纹|变形|歪斜|缺损|磕碰|DEBURR|SHARP\s*EDGES/i.test(body)) {
     reqType = '外观与去毛刺工艺';
     target = '全部棱边与加工表面';
     const edge = body.match(/(?:倒角|锐边|EDGES)\s*[C]?\d+(?:\.\d+)?/i);
@@ -1618,13 +1782,17 @@ export function computeCompletenessReport(edm, review, preflight = null, context
   const basicItems = items.filter(i => i.category === '基本信息' && i.box && i.box[0] > 0.45 && i.box[1] > 0.45);
   const revItems = items.filter(i => i.category === '版本记录' && i.box);
   const noteItems = items.filter(i => i.category === '技术要求' && i.box);
+  const varItems = items.filter(i => i.category === '料号变体' && i.box);
   const dimGdtItems = items.filter(i => (i.category === '尺寸与公差' || /^基准/.test(i.label)) && i.box);
+  const ont = edm.L6_Ontology || null;
 
   const zones = [];
   const tbBox = pfPage?.regions?.titleBlock || unionNormBoxes(basicItems.map(i => i.box), 0.014);
   if (tbBox) zones.push({ id: 'titleBlock', label: '标题栏元数据区', status: '完整覆盖', count: basicItems.length, box: tbBox, color: '#2e6b3e' });
   const revBox = pfPage?.regions?.revisionTable || unionNormBoxes(revItems.map(i => i.box), 0.010);
   if (revBox) zones.push({ id: 'revisionTable', label: '修订履历表区', status: '完整覆盖', count: revItems.length, box: revBox, color: '#b57424' });
+  const varBox = pfPage?.regions?.variantTable || unionNormBoxes(varItems.map(i => i.box), 0.010);
+  if (varBox) zones.push({ id: 'variantTable', label: '一图多料号变体表区', status: '本体变体绑定', count: varItems.length, box: varBox, color: '#5d54a4' });
   const noteBox = unionNormBoxes(noteItems.map(i => i.box), 0.012);
   if (noteBox) zones.push({ id: 'techNotes', label: '技术要求段落区', status: '结构化拆解', count: noteItems.length, box: noteBox, color: '#27707d' });
   const viewBox = unionNormBoxes(dimGdtItems.map(i => i.box), 0.022);
@@ -1782,16 +1950,22 @@ export function computeCompletenessReport(edm, review, preflight = null, context
     {
       name: '要素 → 功能角色',
       question: '是否为轴承安装面/密封面/定位面？',
-      status: confirmedRoleCount > 0 ? 'confirmed' : 'external',
-      badge: confirmedRoleCount > 0 ? `已确认 ${confirmedRoleCount} 处` : '待工程师确认',
-      detail: '单张 2D 图不可自动推定功能角色，可在审核问题卡片中一键指派并实时重判'
+      status: confirmedRoleCount > 0 ? 'confirmed' : (ont?.matingInterfaces?.some(mi => mi.roles?.length) ? 'candidate' : 'external'),
+      badge: confirmedRoleCount > 0 ? `已确认 ${confirmedRoleCount} 处` : (ont?.matingInterfaces?.some(mi => mi.roles?.length) ? `本体候选: ${ont.matingInterfaces[0].roles.join('/')}` : '待工程师确认'),
+      detail: ont?.matingInterfaces?.some(mi => mi.roles?.length)
+        ? `V2 本体通过 playsRole 提示候选角色（${ont.matingInterfaces.flatMap(mi => mi.roles).filter(Boolean).join('、')}），支持工程师一键确认`
+        : '单张 2D 图不可自动推定功能角色，可在审核问题卡片中一键指派并实时重判'
     },
     {
       name: '要素 → 配合对象',
       question: '与哪张图纸的哪个特征配合、适用何版本？',
-      status: contextState.mateLoaded ? 'confirmed' : 'external',
-      badge: contextState.mateLoaded ? '已载入配合件' : '需配合件PDF/BOM',
-      detail: contextState.mateLoaded ? '已挂载配合件图纸，可在「跨图配合」执行微米级间隙校核' : '单图固有缺失，可在「跨图配合 / 版本对比」上传配合件 PDF 补齐'
+      status: contextState.mateLoaded ? 'confirmed' : (ont?.matingInterfaces?.length ? 'candidate' : 'external'),
+      badge: contextState.mateLoaded ? '已载入配合件' : (ont?.matingInterfaces?.length ? `本体锁定 ${ont.matingInterfaces.length} 处对偶件` : '需配合件PDF/BOM'),
+      detail: contextState.mateLoaded
+        ? '已挂载配合件图纸，可在「跨图配合」执行微米级间隙校核'
+        : (ont?.matingInterfaces?.length
+          ? `V2 本体通过 matesWith 定位对偶特征：${ont.matingInterfaces.map(mi => `${mi.partnerOwnerPart}·${mi.partnerEntity?.label || ''}`).join('；')}（待补实图闭环公差）`
+          : '单图固有缺失，可在「跨图配合 / 版本对比」上传配合件 PDF 补齐')
     }
   ];
 
@@ -1894,18 +2068,21 @@ export function computeCompletenessReport(edm, review, preflight = null, context
     { name: '质量风险与闭环', candRules: 10, extracted: 25, confirm: 15, external: 60, note: '已生成可定位问题清单与偏离放行台账；DFMEA / 控制计划 / 8D 失效库需质量文档接入' }
   ];
 
-  // 7) Full 10-Category External Context Pack Checklist (Schema V0.3 Chapter 04 — Page 10)
+  // 7) Full 10-Category External Context Pack Checklist (Schema V0.3 Chapter 04 — Page 10 + V2 Ontology Integration)
+  const hasOntBom = !!(ont?.bomPlacements?.length);
+  const hasOntStd = !!(ont?.linkedClauses?.length || ont?.drbSpecs?.length);
+  const hasOntCases = !!(ont?.directCases?.length || ont?.familyCases?.length);
   const externalNeeds = [
     { item: '功能面与设计意图', minInfo: '轴承安装面/密封面/定位面角色、基准选择目的、目标间隙', supports: '功能面规格、基准合理性、尺寸链', owner: '设计工程师', ready: confirmedRoleCount > 0 },
-    { item: '配合件图纸与装配 BOM', minInfo: '配合件图号/版本、装配位置、配合双方特征、标准件/外购件身份', supports: '跨图配合间隙、跨图一致性', owner: '设计 / PLM', ready: !!contextState.mateLoaded },
+    { item: '配合件图纸与装配 BOM', minInfo: hasOntBom ? `V2本体已定位 ${ont.bomPlacements[0].occurrence.label} 及对偶件线索；待补对偶件实图 PDF` : '配合件图号/版本、装配位置、配合双方特征、标准件/外购件身份', supports: '跨图配合间隙、跨图一致性', owner: '设计 / PLM', ready: !!contextState.mateLoaded },
     { item: '历史版本与变更单 (ECN/ECR)', minInfo: '历史对照版 PDF、影响特征清单、变更授权与整改闭环记录', supports: '跨版本 Semantic Diff 与回归复审', owner: '研发 / PLM', ready: !!contextState.diffLoaded },
     { item: '项目评审 Checklist', minInfo: '适用零件族、正式检查项、严重度分级、必需证据与人工职责', supports: '确定八维评审范围与验收口径', owner: '研发 / 质量', ready: false },
-    { item: '项目标准配置及企业规范', minInfo: '国标/企标有效版本、冲突优先顺序、项目合格限值依据', supports: '替换演示阈值 (DEMO-SPEC-001)', owner: '标准化 / 客户接口', ready: false },
+    { item: '项目标准配置及企业规范', minInfo: hasOntStd ? `V2 本体图谱已挂载 QMS-MI164-01 (DRB) 与 ${ont.linkedClauses.length} 条国标/企标条款` : '国标/企标有效版本、冲突优先顺序、项目合格限值依据', supports: '基于本体图模式执行企标与国标规则', owner: '标准化 / 知识图谱', ready: hasOntStd },
     { item: '轴承及其他标准件目录', minInfo: '确切型号、外圈/内圈公差、推荐配合、轴肩圆角与安装要求', supports: '轴承配合、轴肩圆角与装配校核', owner: '设计 / 采购 / 供应商', ready: false },
     { item: '设计工况与性能要求', minInfo: '载荷、转速、温升、寿命、介质环境、润滑与允许变形/噪声', supports: '热变形间隙补偿与运行状态校核', owner: '产品设计 / 试验', ready: false },
     { item: '工艺路线与制造能力', minInfo: '实际加工工序、设备/刀具能力、材料交付状态、Cpk 数据', supports: '深孔径深比、薄壁、超严公差经济性', owner: '工艺 / 制造 / 供应商', ready: false },
-    { item: '材料及表面处理规范', minInfo: '牌号执行标准、交付态、热处理/镀层工艺与处理前后尺寸约定', supports: '材料适用性与处理前后尺寸阶段消歧', owner: '材料 / 工艺 / 供应商', ready: false },
-    { item: '质量风险与验证记录', minInfo: 'DFMEA/PFMEA、特殊特性、控制计划、MSA、8D 及试验批准记录', supports: '特殊特性控制与质量闭环验证', owner: '质量 / 试验 / 计量', ready: false }
+    { item: '材料及表面处理规范', minInfo: ont?.identity?.materialMatch ? `本体已对齐受控材料节点 ${ont.identity.materialMatch.entity.label}；交付态与均质拆分报告待补` : '牌号执行标准、交付态、热处理/镀层工艺与处理前后尺寸约定', supports: '材料适用性与处理前后尺寸阶段消歧', owner: '材料 / 工艺 / 供应商', ready: !!ont?.identity?.materialMatch },
+    { item: '质量风险与验证记录', minInfo: hasOntCases ? `V2 本体已关联 ${ont.directCases.length} 条直接失效案 + ${ont.familyCases.length} 条同系列风险雷达；实物 PPAP 记录待补` : 'DFMEA/PFMEA、特殊特性、控制计划、MSA、8D 及试验批准记录', supports: '历史失效防呆与特殊特性闭环验证', owner: '质量 / 试验 / 计量', ready: hasOntCases }
   ];
 
   // 8) Six Single-2D-Drawing Guardrail Boundaries (Page 11)
@@ -1922,7 +2099,7 @@ export function computeCompletenessReport(edm, review, preflight = null, context
   const executedCount = review?.results?.length || 0;
   const maturitySummary = {
     kb2DCandidates: 135,
-    workbenchImplemented: 17,
+    workbenchImplemented: 25,
     currentExecuted: executedCount,
     needsHumanConfirm: (review?.counts?.UNKNOWN || 0) + relationRecords.filter(r => r.status === 'candidate').length
   };
@@ -1948,10 +2125,11 @@ export function computeCompletenessReport(edm, review, preflight = null, context
   };
 }
 
-// 7. Export Human-Readable Markdown Audit Report for Current Drawing
+// 7. Export Human-Readable Markdown Audit Report for Current Drawing (with V2 Ontology Multi-Hop Intelligence)
 export function exportReviewMarkdown(edm, review, completeness = null) {
   const m = edm.L2_Specifications.metadata;
   const c = review.counts;
+  const ont = edm.L6_Ontology || null;
   const gateText = {
     REJECT_NEEDS_FIX: '🔴 存在阻断性问题（FAIL），建议整改后再签审',
     PENDING_ENGINEER_REVIEW: '🟠 存在风险提示或待确认项，需工程师复核确认',
@@ -1959,15 +2137,81 @@ export function exportReviewMarkdown(edm, review, completeness = null) {
   }[review.overallGate] || review.overallGate;
 
   const lines = [
-    `# CAD 工程图纸智能审核与信息提取报告`,
+    `# CAD 工程图纸智能审核与本体增强解析报告`,
     ``,
     `- **图纸文件**：${m.docName || '未命名图纸'}`,
-    `- **零件信息**：${m.partName || '未标'} ｜ 图号：${m.drawingNo || m.partCode || '未标'} ｜ 材料：${m.material || '未标'} ｜ 版本：${m.revision || '未标'} ｜ 页次：${m.sheetPage || '1/1'}`,
-    `- **解析预检**：${edm.L1_Observation.primaryMode} ｜ 推断图幅：${m.sheetSize || '未知'} ｜ 提取条目：${edm.L1_Observation.totalItems} 项 ｜ 零件类型：${edm.L5_Context.partFamilyLabel}`,
+    `- **零件信息**：${m.partName || '未标'} ｜ 图号：${m.drawingNo || m.partCode || '未标'} ｜ 材料：${m.material || '未标'} ｜ 2D版本：${m.revision || '未标'}${m.rev3D ? ` ｜ 3D版本：${m.rev3D}` : ''} ｜ 页次：${m.sheetPage || '1/1'}`,
+    `- **解析预检**：${edm.L1_Observation.primaryMode} ｜ 图幅：${m.sheetSize || '未知'} ｜ 提取条目：${edm.L1_Observation.totalItems} 项 ｜ 零件类型：${edm.L5_Context.partFamilyLabel}`,
     `- **综合门禁结论**：${gateText}`,
     `- **审核统计**：不通过 (FAIL) **${c.FAIL}** 项 ｜ 风险提示 (WARNING) **${c.WARNING}** 项 ｜ 待人工确认 (UNKNOWN) **${c.UNKNOWN}** 项 ｜ 通过 (PASS) **${c.PASS}** 项 ｜ 本工作台已实现规则执行覆盖率 **${review.autoCoveragePct}%**（执行 ${review.results.length} 条）`,
     ``
   ];
+
+  if (ont) {
+    const id = ont.identity || {};
+    lines.push(`## 本体图谱多跳语义增强解析 (V2 Engineering Ontology)`, ``);
+    lines.push(`- **本体类与实体对齐**：本体类 \`${id.ontologyClass?.label_zh || '零件'} (${id.ontologyClass?.id || 'Part'})\` ｜ 主零件节点：\`${id.masterPart ? `${id.masterPart.label} (${id.masterPart.id})` : '动态新建节点'}\` ｜ 对齐置信度：\`${id.matchConfidence}\``);
+    if (id.familyEntity) {
+      lines.push(`- **产品系列与总成装配链**：归属 \`${id.familyEntity.label}\`（状态：\`${id.familyStatus}\` · ${id.familyReason}）${ont.bomPlacements?.length ? ` ｜ 总成 BOM 槽位：${ont.bomPlacements.map(b => `\`${b.occurrence.id}\` ${b.occurrence.label}`).join('、')}` : ''}`);
+    }
+    if (id.materialMatch) {
+      lines.push(`- **受控材料牌号映射**：图栏 \`${m.material}\` → 本体受控牌号 \`${id.materialMatch.entity.label} (${id.materialMatch.entity.id})\`（${id.materialMatch.matchMethod}）`);
+    }
+    lines.push(`- **动态实例化 V2 本体子图**：从当前图纸自动抽取 **${ont.subgraph.nodeCount}** 个本体实体、**${ont.subgraph.edgeCount}** 条类型化关系三元组`, ``);
+
+    if (ont.variants?.length) {
+      lines.push(`### 一图多料号变体与视图参数化公差展开 (\`hasVariant\`)`, ``);
+      lines.push(`| 料号变体 (CODE) | 供应商代码 | 式样 / 规格 | 历史切换溯源 | 参数化尺寸与极限展开 |`);
+      lines.push(`| :--- | :--- | :--- | :--- | :--- |`);
+      for (const v of ont.variants) {
+        const dimStr = v.resolvedDims.map(d => `${d.param}=${d.rawVal} (${d.tolDesc})`).join('；') || '继承主视图公共尺寸';
+        lines.push(`| \`${v.code}\` | ${v.supplierCode || '—'} | ${v.style || '标准'} | ${v.legacyCode ? `Rev ${v.legacyRev}: \`${v.legacyCode}→${v.code}\`` : '现行料号'} | ${dimStr} |`);
+      }
+      lines.push(``);
+    }
+
+    if (ont.oRingAnalysis) {
+      const oa = ont.oRingAnalysis;
+      lines.push(`### O形圈预拉伸率与配合窗口参数化核算 (DRB §5.7.4)`, ``);
+      lines.push(`- **截面线径**：\`${oa.wireRaw}\` ｜ **自由内径/跨距**：\`${oa.innerRaw}\`${!oa.innerHasDiaSymbol ? '（原图未印 ⌀ 符号，建议核实口径）' : ''}`);
+      lines.push(`- **企标分档与允许预拉伸率**：${oa.tierLabel} → 允许预拉伸率 **0% ~ ${oa.allowedStretchPct?.[1] ?? '—'}%**`);
+      if (oa.recommendedJournalWindowMm) {
+        lines.push(`- **反推配合轴颈外径允许窗口**：**[${oa.recommendedJournalWindowMm[0]} ~ ${oa.recommendedJournalWindowMm[1]}] mm**`);
+      }
+      if (oa.matingEstimate) {
+        lines.push(`- **跨图对偶件预拉伸验算**：${oa.matingEstimate.summary}`);
+      }
+      lines.push(``);
+    }
+
+    if (ont.matingInterfaces?.length) {
+      lines.push(`### 跨图装配配合关系定位 (\`matesWith\` / \`playsRole\`)`, ``);
+      for (const mi of ont.matingInterfaces) {
+        lines.push(`- **本图特征 \`${mi.localFeature.label}\`**（功能角色：${mi.roles.join('、') || '配合特征'}） ↔ **对偶件 \`${mi.partnerOwnerPart} · ${mi.partnerEntity?.label || ''}\`** [${mi.validationStatus}]：${mi.note}`);
+      }
+      lines.push(``);
+    }
+
+    if (ont.directCases?.length || ont.materialTaboos?.length) {
+      lines.push(`### 历史失效经验库关联预警与 ECN 闭环 (\`affectsPart\` / \`prohibitsMaterial\`)`, ``);
+      for (const tb of ont.materialTaboos) {
+        lines.push(`- **材料禁忌护栏 (\`${tb.ruleId}\`)**：\`${tb.partLabel}\` 严禁使用 \`${tb.prohibitedGrade.label}\` — ${tb.note}`);
+      }
+      for (const dc of ont.directCases) {
+        const ecnTxt = dc.ecns.map(e => `${e.code}(${e.state})`).join('、') || '无';
+        lines.push(`- **[${dc.id}] ${dc.label}**（${dc.relationReason}）：失效模式 \`${dc.failureModes.join(' / ')}\` ｜ 根因：${dc.causes.join('；')} ｜ 对策与教训：${dc.lesson} ｜ 关联 ECN：\`${ecnTxt}\``);
+      }
+      lines.push(``);
+    }
+
+    if (ont.matchedTerms?.length) {
+      lines.push(`### 图面命中标准化领域术语 (\`Concept\` · 词表对齐)`, ``);
+      for (const t of ont.matchedTerms.slice(0, 8)) {
+        lines.push(`- **${t.label}**（映射本体类 \`${t.mappedClassId}\` · 来源：${t.sourceClause}）：${t.definition}`);
+      }
+      lines.push(``);
+    }
+  }
 
   if (completeness) {
     lines.push(`## 信息提取完整度与覆盖证据断言（单图完整度 ${completeness.overallExtractionPct}%）`, ``);

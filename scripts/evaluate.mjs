@@ -259,7 +259,7 @@ function loadRasterImage(imgPath) {
 }
 
 // --- 2. Evaluation Metrics Helpers ---
-const CATS = ['基本信息', '尺寸与公差', '技术要求', '版本记录', '其他标注'];
+const CATS = ['基本信息', '料号变体', '尺寸与公差', '技术要求', '版本记录', '其他标注'];
 function toXYXY(b) { return [b[0], b[1], b[0] + b[2], b[1] + b[3]]; }
 function boxIoU(a, b) {
   const [ax0, ay0, ax1, ay1] = toXYXY(a), [bx0, by0, bx1, by1] = toXYXY(b);
@@ -515,6 +515,44 @@ const makeOverrides = doc => {
 };
 const edm = buildEDM({ name: path.basename(inputPath), items: result.items }, result.preflight, makeOverrides(mainDoc));
 const review = runDesignReview(edm);
+const ont = edm.L6_Ontology;
+
+if (ont) {
+  const id = ont.identity || {};
+  console.log('\n================ 2.5 V2 本体图谱多跳语义增强解析 (Ontology KG V2) ================');
+  console.log(`本体类与零件对齐: ${id.ontologyClass?.label_zh || '零件'} (${id.ontologyClass?.id || 'Part'}) -> ${id.masterPart ? `${id.masterPart.label} [${id.masterPart.id}]` : '动态实例化节点'} (置信度: ${id.matchConfidence})`);
+  if (id.familyEntity) {
+    const bomStr = ont.bomPlacements?.length ? ` | 总成 BOM 槽位: ${ont.bomPlacements.map(b => b.occurrence.id).join(', ')}` : '';
+    console.log(`产品系列与装配链: ${id.familyEntity.label} [${id.familyStatus}] (${id.familyReason})${bomStr}`);
+  }
+  if (id.materialMatch) {
+    console.log(`受控材料牌号映射: "${edm.L2_Specifications.metadata.material}" -> ${id.materialMatch.entity.label} [${id.materialMatch.entity.id}] (${id.materialMatch.matchMethod})`);
+  }
+  if (ont.variants?.length) {
+    console.log(`一图多料号变体  : 共 ${ont.variants.length} 组 -> ` + ont.variants.map(v => `${v.code}${v.style ? `(${v.style})` : ''}${v.legacyCode ? ` [旧:${v.legacyCode}]` : ''}`).join(' | '));
+    for (const v of ont.variants) {
+      if (v.resolvedDims.length) {
+        console.log(`                  [${v.code}] 参数公差展开: ${v.resolvedDims.map(d => `${d.param}=${d.rawVal}(${d.tolDesc})`).join('; ')}`);
+      }
+    }
+  }
+  if (ont.oRingAnalysis) {
+    const oa = ont.oRingAnalysis;
+    console.log(`O形圈参数化核算 : 线径 ${oa.wireRaw} | 内径 ${oa.innerRaw} | ${oa.tierLabel} (允许预拉伸 0%~${oa.allowedStretchPct?.[1] ?? '-'}%)`);
+    if (oa.recommendedJournalWindowMm) console.log(`                  反推对偶配合轴颈允许窗口: [${oa.recommendedJournalWindowMm[0]} ~ ${oa.recommendedJournalWindowMm[1]}] mm`);
+    if (oa.matingEstimate) console.log(`                  跨图耦合预估: ${oa.matingEstimate.summary}`);
+  }
+  if (ont.matingInterfaces?.length) {
+    console.log(`跨图配合接口定位: ` + ont.matingInterfaces.map(mi => `${mi.localFeature.label} <-> ${mi.partnerOwnerPart}·${mi.partnerEntity?.label || ''} [${mi.validationStatus}]`).join(' | '));
+  }
+  if (ont.directCases?.length || ont.materialTaboos?.length) {
+    console.log(`历史失效防呆预警: 直接案例 ${ont.directCases.length} 项 | 材料禁忌 ${ont.materialTaboos.length} 项 | 系列风险雷达 ${ont.familyCases.length} 项`);
+    for (const dc of ont.directCases) {
+      console.log(`                  [${dc.id}] ${dc.label} -> 教训: ${dc.lesson} (ECN: ${dc.ecns.map(e => e.code).join(',') || '无'})`);
+    }
+  }
+  console.log(`动态生成V2子图  : ${ont.subgraph.nodeCount} 个本体实体 | ${ont.subgraph.edgeCount} 条类型化语义三元组 | 命中标准术语 ${ont.matchedTerms.length} 项`);
+}
 
 console.log('\n================ 3. 工程设计智能评审报告 (EDM + Rule Engine) ================');
 console.log(`零件语义类型: ${edm.L5_Context.partFamilyLabel} | 恢复特征数: ${edm.L3_Features.length} | 自动化规则覆盖率: ${review.autoCoveragePct}%`);
@@ -566,6 +604,26 @@ if (outPath) {
     图纸: path.basename(inputPath),
     页数: pages,
     预检信息: result.preflight,
+    本体图谱增强_V2: ont ? {
+      identity: {
+        ontologyClass: ont.identity.ontologyClass?.id,
+        masterPartId: ont.identity.masterPart?.id || null,
+        masterPartLabel: ont.identity.masterPart?.label || null,
+        familyId: ont.identity.familyEntity?.id || null,
+        familyStatus: ont.identity.familyStatus,
+        familyReason: ont.identity.familyReason,
+        controlledMaterialId: ont.identity.materialMatch?.entity?.id || null
+      },
+      bomOccurrences: ont.bomPlacements.map(b => b.occurrence.id),
+      variants: ont.variants.map(v => ({ code: v.code, supplierCode: v.supplierCode, style: v.style, legacyCode: v.legacyCode, resolvedDims: v.resolvedDims.map(({ calloutItem, ...r }) => r) })),
+      oRingAnalysis: ont.oRingAnalysis,
+      matingInterfaces: ont.matingInterfaces.map(mi => ({ localFeature: mi.localFeature.id, roles: mi.roles, partnerId: mi.partnerEntity?.id, partnerOwnerPart: mi.partnerOwnerPart, status: mi.validationStatus, note: mi.note })),
+      directCases: ont.directCases,
+      materialTaboos: ont.materialTaboos.map(t => ({ part: t.partLabel, prohibited: t.prohibitedGrade.label, ruleId: t.ruleId, triggered: t.triggeredOnCurrentDrawing })),
+      blockedMissingEvidence: ont.blockedMissingEvidence,
+      matchedTerms: ont.matchedTerms,
+      subgraph: ont.subgraph
+    } : null,
     评审报告: { 覆盖率: review.autoCoveragePct + '%', 状态统计: review.counts, 结论: review.results },
     配合计算: fitReport,
     跨版本复审: diffReport,

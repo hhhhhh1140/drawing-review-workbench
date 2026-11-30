@@ -77,9 +77,36 @@ export function tidyText(raw) {
   return s.trim();
 }
 
+const AIGDT_CHAR_MAP = {
+  '`': '±', 'n': '⌀', 'a': '∠', 'b': '⊥', 'c': '▱', 'd': '⌓', 'e': '○',
+  'f': '∥', 'g': '⌭', 'h': '↗', 'i': '≡', 'j': '⌖', 'k': '⌒', 'l': 'Ⓛ',
+  'm': 'Ⓜ', 'p': 'Ⓟ', 'q': '⏥', 'r': '◎', 's': 'Ⓢ', 't': '⇗', 'v': '⌴',
+  'w': '∨', 'x': '↧'
+};
+const GDT_KIND_MAP = {
+  '▱': '平面度', '○': '圆度', '⌭': '圆柱度', '⊥': '垂直度', '∥': '平行度',
+  '∠': '倾斜度', '⌖': '位置度', '◎': '同轴度', '≡': '对称度', '↗': '圆跳动',
+  '⇗': '全跳动', '⌓': '面轮廓度', '⌒': '线轮廓度'
+};
+
+function decodeAIGDTRun(str) {
+  return Array.from(String(str || '')).map(ch => AIGDT_CHAR_MAP[ch] ?? ch).join('');
+}
+
+function normalizeInlineGDT(s) {
+  const m = s.match(/^([⊥▱∥≡○◎⌖↗⇗∠⌭⌓⌒])\s*([⌀ØΦφ]?\s*\d+(?:\.\d+)?(?:\s*[ⓂⓁⓅⓈ])?)(?:\s+([A-Z](?:-[A-Z])?(?:\s+[A-Z](?:-[A-Z])?)*))?$/);
+  if (!m) return null;
+  const sym = m[1];
+  const tol = m[2].replace(/[ØΦφ]/g, '⌀').replace(/\s+/g, '');
+  const datums = m[3] ? m[3].trim().split(/\s+/).join(' | ') : '';
+  return [GDT_KIND_MAP[sym] || '几何公差', [sym + ' ' + tol, datums].filter(Boolean).join(' | ')];
+}
+
 function classifyField(text) {
   const s = tidyText(text);
   const compact = s.replace(/\s+/g, '');
+  const gdtInline = normalizeInlineGDT(s);
+  if (gdtInline) return ['尺寸与公差', gdtInline[0], gdtInline[1]];
   if (/更改|修订|更改为|变更为|变更|调整为/.test(compact) && /\d/.test(compact)) return ['版本记录', '修订标注', s];
   const kv = [
     [/^(?:零件名称|品名|PART\s*NAME)(?:\s*[:：]\s*|\s+)(.+)$/i, '零件名称'],
@@ -94,7 +121,8 @@ function classifyField(text) {
     const m = s.match(pattern);
     if (m && m[1].trim()) return ['基本信息', label, m[1].trim()];
   }
-  if (/要求|表面|毛刺|毛口|翘曲|热处理|粗糙度|不得|不可有|检验|抽样检查|镀层|盐雾|漏气|环保|未注|无指示尺寸|焊接|调质|淬火|渗碳|DEBURR|SHARP\s*EDGES|DIMENSIONS\s*IN|TOLERANCE|FINISH|CHAMFER/i.test(s) &&
+  if ((/^\d+\s*[、.．]\s*[\u4e00-\u9fffA-Za-z“"▲]/.test(s) ||
+      /要求|表面|毛刺|毛口|翘曲|热处理|粗糙度|不得|不可有|不能有|检验|抽样检查|镀层|盐雾|漏气|环保|未注|未标注公差|无指示|允许差|拉伸|切断|成品硬度|IRHD|永久变形|恒定压缩|关键尺寸|焊接|调质|淬火|渗碳|DEBURR|SHARP\s*EDGES|DIMENSIONS\s*IN|TOLERANCE|FINISH|CHAMFER/i.test(s)) &&
       !/^(?:Ra|Rz|Ry|Rq)\s*\d/i.test(s)) {
     return ['技术要求', '要求原文', s];
   }
@@ -107,8 +135,11 @@ function classifyField(text) {
   if (/^(?:\d+\s*[-×xX]\s*)?[ØΦφ⌀RrMm]?\s*\d+(?:\.\d+)?\s*(?:[A-HJ-ZCDEa-hj-zcde]{1,2}\d{1,2})(?:\s*\([+\-−±\d./\s]+\))?$/.test(s)) {
     return ['尺寸与公差', '配合公差标注', s];
   }
-  if (!/^\d+:\d+$/.test(compact) && !/^\d{4}\.\d{1,2}\.\d{1,2}$/.test(compact) &&
-      (/\d/.test(compact) && /^(?:min|MAX)?[\s()（）【】\[\]ØΦφ⌀±+−\-\d.RrMmCc×xX/°~:：|,⊥▱∥≡○◎⌖↗⇗Ⓜ部]+(?:min|MAX|mm|DIA)?[\d.]*$/i.test(compact) ||
+  if (/^(?:[A-Z]\s*±\s*\d+(?:\.\d+)?|\([A-Z]\))$/.test(s)) {
+    return ['尺寸与公差', '变体参数标注', s];
+  }
+  if (!/^\d+:\d+(?:\(\d+:\d+\))?$/.test(compact) && !/^\d{4}\.\d{1,2}\.\d{1,2}$/.test(compact) &&
+      (/\d/.test(compact) && /^(?:min|MAX)?[\s()（）【】\[\]ØΦφ⌀±+−\-\d.RrMmCc×xX/°~:：|,⊥▱∥≡○◎⌖↗⇗∠⌭⌓⌒ⓂⓁ部]+(?:min|MAX|mm|DIA)?[\d.]*$/i.test(compact) ||
        /^(?:\d+\s*[x×]\s*)?DIA\s*\d+(?:\.\d+)?$/i.test(s))) {
     return ['尺寸与公差', '尺寸标注', s];
   }
@@ -206,28 +237,39 @@ function cropFromCanvas(srcCanvas, vpBox, vpW, vpH, { rotate = 0, pad = 16, mask
 
 async function extractVectors(page, vp) {
   const opList = await page.getOperatorList();
-  const m = vp.transform;
-  const toVP = (x, y) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
   const hLines = [], vLines = [], slants = [], rects = [], parallelograms = [], circles = [], dashes = [], strokes = [];
+  const closedTriangles = [];
   const seen = new Set();
 
-  // Track PDF graphics state (lineWidth & dashArray) per §3.1 for transparent vector telemetry
+  // Track PDF graphics state (CTM, lineWidth & dashArray) per §3.1 for accurate block/rotated coordinates & telemetry
   const gsStack = [];
+  let curCTM = [...vp.transform];
   let curLineWidth = 0.5;
   let curDashed = false;
   let thickCount = 0, thinCount = 0, dashedCount = 0, arrowCount = 0, hatchCount = 0;
+  const toVP = (x, y) => [x * curCTM[0] + y * curCTM[2] + curCTM[4], x * curCTM[1] + y * curCTM[3] + curCTM[5]];
 
   for (let i = 0; i < opList.fnArray.length; i++) {
     const fn = opList.fnArray[i];
-    if (fn === pdfjs.OPS.save) { gsStack.push([curLineWidth, curDashed]); continue; }
-    if (fn === pdfjs.OPS.restore) { const prev = gsStack.pop(); if (prev) [curLineWidth, curDashed] = prev; continue; }
+    if (fn === pdfjs.OPS.save) { gsStack.push([[...curCTM], curLineWidth, curDashed]); continue; }
+    if (fn === pdfjs.OPS.restore) { const prev = gsStack.pop(); if (prev) [curCTM, curLineWidth, curDashed] = prev; continue; }
+    if (fn === pdfjs.OPS.transform) {
+      const args = opList.argsArray[i];
+      if (Array.isArray(args) && args.length >= 6) curCTM = pdfjs.Util.transform(curCTM, args);
+      continue;
+    }
     if (fn === pdfjs.OPS.setLineWidth) { curLineWidth = Number(opList.argsArray[i]?.[0]) || 0.5; continue; }
     if (fn === pdfjs.OPS.setDash) { const arr = opList.argsArray[i]?.[0]; curDashed = Array.isArray(arr) && arr.length > 0; continue; }
     if (fn !== pdfjs.OPS.constructPath || !opList.argsArray[i][2]) continue;
     const bb = opList.argsArray[i][2];
-    const p1 = toVP(bb[0], bb[1]), p2 = toVP(bb[2], bb[3]);
-    const x0 = Math.min(p1[0], p2[0]), y0 = Math.min(p1[1], p2[1]);
-    const x1 = Math.max(p1[0], p2[0]), y1 = Math.max(p1[1], p2[1]);
+    const corners = [
+      toVP(bb[0], bb[1]), toVP(bb[2], bb[1]),
+      toVP(bb[0], bb[3]), toVP(bb[2], bb[3])
+    ];
+    const x0 = Math.min(corners[0][0], corners[1][0], corners[2][0], corners[3][0]);
+    const y0 = Math.min(corners[0][1], corners[1][1], corners[2][1], corners[3][1]);
+    const x1 = Math.max(corners[0][0], corners[1][0], corners[2][0], corners[3][0]);
+    const y1 = Math.max(corners[0][1], corners[1][1], corners[2][1], corners[3][1]);
     const w = x1 - x0, h = y1 - y0;
     if (w < 0.05 && h < 0.05) continue;
     const key = `${Math.round(x0 * 2)},${Math.round(y0 * 2)},${Math.round(x1 * 2)},${Math.round(y1 * 2)},${opList.argsArray[i][1]?.[0]?.length || 0}`;
@@ -241,38 +283,54 @@ async function extractVectors(page, vp) {
     const buf = opList.argsArray[i][1]?.[0];
     const len = buf?.length || 0;
 
-    // Small closed 3-vertex filled/stroked wedge = dimension arrow / datum triangle candidate
+    // Small closed 3-vertex filled/stroked wedge = dimension arrow / datum triangle / revision triangle candidate
     if (len >= 9 && len <= 13 && w >= 1.5 && w <= 14 && h >= 1.5 && h <= 14 && Math.max(w, h) / Math.max(0.5, Math.min(w, h)) >= 1.3) {
       arrowCount++;
+    }
+    if (len >= 10 && len <= 13 && w >= 5.5 && w <= 26 && h >= 5.0 && h <= 24) {
+      const tPts = [];
+      for (let k = 0; k + 2 < len; k += 3) if (buf[k] === 0 || buf[k] === 1) tPts.push(toVP(buf[k + 1], buf[k + 2]));
+      const closed3 = (tPts.length === 4 && Math.hypot(tPts[0][0] - tPts[3][0], tPts[0][1] - tPts[3][1]) <= 1.8) ||
+        (tPts.length === 3 && buf[len - 1] === 4);
+      if (closed3) {
+        const verts = tPts.slice(0, 3);
+        const hasHorizEdge = [[0, 1], [1, 2], [0, 2]].some(([u, v]) => Math.abs(verts[u][1] - verts[v][1]) <= 1.8 && Math.abs(verts[u][0] - verts[v][0]) >= 5.0);
+        if (hasHorizEdge) closedTriangles.push([x0, y0, x1, y1]);
+      }
     }
     // 45° diagonal hatch segment candidate inside drawing views
     if (len === 6 && buf[0] === 0 && buf[3] === 1 && w >= 8 && h >= 8 && w / h >= 0.65 && w / h <= 1.55) {
       hatchCount++;
     }
 
-    if (h <= 1.8 && w >= 10) {
+    if (h <= 1.8 && w >= 5.5) {
       hLines.push({ x0, x1, y: (y0 + y1) / 2 });
-    } else if (w <= 1.8 && h >= 10) {
+    } else if (w <= 1.8 && h >= 5.5) {
       vLines.push({ x: (x0 + x1) / 2, y0, y1 });
     } else if (len === 6 && buf[0] === 0 && buf[3] === 1) {
       if (w >= 6 && w <= 22 && h >= 10 && h <= 28) slants.push({ x0, y0, x1, y1, w, h });
-    } else if (len >= 12 && len <= 19 && w >= 8 && h >= 8) {
-      // Check if axis-aligned rectangle vs tilted parallelogram
+    } else if (len >= 9 && len <= 19 && w >= 5.5 && h >= 5.5) {
+      // Check if axis-aligned rectangle/L-polyline vs tilted parallelogram
       const pts = [];
       for (let k = 0; k + 2 < len; k += 3) if (buf[k] === 0 || buf[k] === 1) pts.push(toVP(buf[k + 1], buf[k + 2]));
-      let aligned = pts.length >= 4;
-      for (let k = 1; k < pts.length; k++) {
-        const dx = Math.abs(pts[k][0] - pts[k - 1][0]), dy = Math.abs(pts[k][1] - pts[k - 1][1]);
-        if (dx > 1.2 && dy > 1.2) { aligned = false; break; }
-      }
-      if (aligned) {
-        rects.push({ x0, y0, x1, y1, w, h });
-        if (w >= 14 && h >= 14) {
-          hLines.push({ x0, x1, y: y0 }, { x0, x1, y: y1 });
-          vLines.push({ x: x0, y0, y1 }, { x: x1, y0, y1 });
+      const isClosed3 = pts.length === 4 && Math.hypot(pts[0][0] - pts[3][0], pts[0][1] - pts[3][1]) <= 1.8;
+      if (!isClosed3 && pts.length >= 3) {
+        let allRectilinear = true;
+        for (let k = 1; k < pts.length; k++) {
+          const dx = Math.abs(pts[k][0] - pts[k - 1][0]), dy = Math.abs(pts[k][1] - pts[k - 1][1]);
+          if (dx > 1.3 && dy > 1.3) { allRectilinear = false; break; }
         }
-      } else if (w >= 12 && w <= 30 && h >= 6 && h <= 18) {
-        parallelograms.push({ x0, y0, x1, y1, w, h });
+        if (allRectilinear) {
+          for (let k = 1; k < pts.length; k++) {
+            const ax0 = Math.min(pts[k - 1][0], pts[k][0]), ax1 = Math.max(pts[k - 1][0], pts[k][0]);
+            const ay0 = Math.min(pts[k - 1][1], pts[k][1]), ay1 = Math.max(pts[k - 1][1], pts[k][1]);
+            if (ay1 - ay0 <= 1.5 && ax1 - ax0 >= 5.5) hLines.push({ x0: ax0, x1: ax1, y: (ay0 + ay1) / 2 });
+            else if (ax1 - ax0 <= 1.5 && ay1 - ay0 >= 5.5) vLines.push({ x: (ax0 + ax1) / 2, y0: ay0, y1: ay1 });
+          }
+          if (pts.length >= 4 && len >= 12) rects.push({ x0, y0, x1, y1, w, h });
+        } else if (pts.length >= 4 && w >= 12 && w <= 30 && h >= 6 && h <= 18) {
+          parallelograms.push({ x0, y0, x1, y1, w, h });
+        }
       }
     } else if (len >= 24 && w >= 5.8 && w <= 22 && h >= 5.8 && h <= 22 && w / h >= 0.75 && w / h <= 1.32) {
       circles.push({ x0, y0, x1, y1, w, h, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 });
@@ -287,8 +345,8 @@ async function extractVectors(page, vp) {
     }
   }
 
-  // Detect revision triangles Δ (left slant + right slant + horizontal base)
-  const triangles = [];
+  // Detect revision triangles Δ (either single closed 3-edge path OR left slant + right slant + horizontal base)
+  const triangles = [...closedTriangles];
   for (let i = 0; i < slants.length; i++) {
     const a = slants[i];
     for (let j = i + 1; j < slants.length; j++) {
@@ -308,15 +366,27 @@ async function extractVectors(page, vp) {
 }
 
 async function extractTokens(page, vp, vec, statsOut = null) {
-  const { triangles, vLines } = vec;
+  const { triangles, vLines, hLines } = vec;
   const content = await page.getTextContent();
   const W = vp.width, H = vp.height;
+
+  // Detect CAD engineering symbol fonts (AIGDT / AMGDT / GDT) by font name or exact metric signature
+  const gdtFontSet = new Set();
+  for (const [fKey, style] of Object.entries(content.styles || {})) {
+    let fName = '';
+    try { fName = page.commonObjs.get(fKey)?.name || ''; } catch {}
+    const metricMatch = style && Math.abs((style.ascent || 0) - 1.130371) < 0.004 && Math.abs((style.descent || 0) + 0.379883) < 0.004;
+    if (/(?:AIGDT|AMGDT|^GDT\b|GENISO.*GDT)/i.test(fName) || metricMatch) gdtFontSet.add(fKey);
+  }
+
   const rawTokens = [];
   let rawNonEmpty = 0, borderFiltered = 0, triangleFiltered = 0, duplicateFiltered = 0;
   for (const t of content.items) {
-    const raw = t.str;
-    if (!raw || !raw.trim()) continue;
-    const text = tidyText(raw);
+    const rawOrig = t.str;
+    if (!rawOrig || !rawOrig.trim()) continue;
+    const isGdtFont = gdtFontSet.has(t.fontName);
+    const decodedRaw = isGdtFont ? decodeAIGDTRun(rawOrig) : rawOrig;
+    const text = tidyText(decodedRaw);
     if (!text) continue;
     rawNonEmpty++;
     const m = pdfjs.Util.transform(vp.transform, t.transform);
@@ -330,32 +400,34 @@ async function extractTokens(page, vp, vec, statsOut = null) {
     const cx = (vpBox[0] + vpBox[2]) / 2, cy = (vpBox[1] + vpBox[3]) / 2;
 
     if ((cx < 0.034 * W || cx > 0.966 * W || cy < 0.045 * H || cy > 0.955 * H) && /^(?:\d{1,2}|[A-Z])$/.test(text)) { borderFiltered++; continue; }
-    if (/^[1-9A-Z]$/.test(text) && triangles.some(tr => cx >= tr[0] && cx <= tr[2] && cy >= tr[1] && cy <= tr[3])) { triangleFiltered++; continue; }
+    if (/^(?:0?\d{1,2}|[A-Z])$/.test(text) && triangles.some(tr => cx >= tr[0] - 1 && cx <= tr[2] + 1 && cy >= tr[1] - 1 && cy <= tr[3] + 1)) { triangleFiltered++; continue; }
 
     const normB = normBox(vpBox[0], vpBox[1], vpBox[2], vpBox[3], W, H);
     if (rawTokens.some(o => sameRegion(o.normBox, normB, 0.55) && cleanKey(o.text) === cleanKey(text))) { duplicateFiltered++; continue; }
 
     rawTokens.push({
-      raw, text, vpBox, normBox: normB, cx, cy,
-      bx: m[4], by: m[5], theta, ux, uy, nx: -uy, ny: ux, fh, fw, used: false
+      raw: decodedRaw, text, vpBox, normBox: normB, cx, cy,
+      bx: m[4], by: m[5], theta, ux, uy, nx: -uy, ny: ux, fh, fw, isGdtFont, used: false
     });
   }
   if (statsOut) {
-    Object.assign(statsOut, { rawTextItems: rawNonEmpty, borderFiltered, triangleFiltered, duplicateFiltered });
+    Object.assign(statsOut, { rawTextItems: rawNonEmpty, borderFiltered, triangleFiltered, duplicateFiltered, gdtSymbolFonts: gdtFontSet.size });
   }
 
-  // Merge adjacent horizontal font-fallback runs on the exact same baseline (e.g. CoreText splitting "52.0" + "±" + "0.1" or Kangxi radicals)
+  // Merge adjacent horizontal font-fallback runs on the exact same baseline (e.g. CoreText splitting "52.0" + "±" + "0.1" or AIGDT "⌀" + "2.00" + "±" + "0.05")
   const horiz = rawTokens.filter(t => Math.abs(t.theta) < 0.08).sort((a, b) => (Math.abs(a.by - b.by) > 2.5 ? a.by - b.by : a.vpBox[0] - b.vpBox[0]));
   const other = rawTokens.filter(t => Math.abs(t.theta) >= 0.08);
   const mergedHoriz = [];
   for (const tok of horiz) {
     const prev = mergedHoriz[mergedHoriz.length - 1];
+    const crossedVWall = prev && vLines.some(v => v.x >= prev.vpBox[2] - 0.8 && v.x <= tok.vpBox[0] + 0.8 && v.y0 <= prev.cy && v.y1 >= prev.cy);
     if (prev && Math.abs(prev.by - tok.by) <= 2.5 && Math.abs(prev.fh - tok.fh) <= 2.5 &&
-        tok.vpBox[0] - prev.vpBox[2] >= -2.0 && tok.vpBox[0] - prev.vpBox[2] <= 2.5 &&
+        tok.vpBox[0] - prev.vpBox[2] >= -2.0 && tok.vpBox[0] - prev.vpBox[2] <= 2.8 &&
         !/^【\d+】$/.test(prev.text) && !/^【\d+】$/.test(tok.text) &&
-        !vLines.some(v => v.x >= prev.vpBox[2] - 1 && v.x <= tok.vpBox[0] + 1 && v.y0 <= prev.cy && v.y1 >= prev.cy)) {
-      prev.text = tidyText(prev.text + tok.text);
-      prev.raw += tok.raw;
+        (!crossedVWall || /^[⊥▱∥≡○◎⌖↗⇗∠⌭⌓⌒]/.test(prev.text))) {
+      const sep = (/^[⊥▱∥≡○◎⌖↗⇗∠⌭⌓⌒]/.test(prev.text) && crossedVWall) ? ' ' : '';
+      prev.text = tidyText(prev.text + sep + tok.text);
+      prev.raw += sep + tok.raw;
       prev.vpBox = unionBox(prev.vpBox, tok.vpBox);
       prev.fw = prev.vpBox[2] - prev.vpBox[0];
       prev.cx = (prev.vpBox[0] + prev.vpBox[2]) / 2;
@@ -365,7 +437,43 @@ async function extractTokens(page, vp, vec, statsOut = null) {
       mergedHoriz.push(tok);
     }
   }
-  return [...mergedHoriz, ...other];
+
+  // Merge rotated collinear runs (e.g. -90° vertical dimensions: "⌀" + "26.40" + "±" + "0.15" or "7.40" + "±" + "0.15")
+  const projU = (ref, px, py) => (px - ref.bx) * ref.ux + (py - ref.by) * ref.uy;
+  const projN = (ref, px, py) => (px - ref.bx) * ref.nx + (py - ref.by) * ref.ny;
+  const spanU = (ref, b) => {
+    const us = [projU(ref, b[0], b[1]), projU(ref, b[2], b[3]), projU(ref, b[0], b[3]), projU(ref, b[2], b[1])];
+    return [Math.min(...us), Math.max(...us)];
+  };
+  const mergedOther = [];
+  const sortedOther = [...other].sort((a, b) => {
+    if (Math.abs(a.theta - b.theta) > 0.12) return a.theta - b.theta;
+    const dn = projN(a, b.bx, b.by);
+    if (Math.abs(dn) > 2.8) return dn;
+    return projU(a, a.cx, a.cy) - projU(a, b.cx, b.cy);
+  });
+  for (const tok of sortedOther) {
+    const prev = mergedOther[mergedOther.length - 1];
+    if (prev && Math.abs(prev.theta - tok.theta) <= 0.09 && Math.abs(prev.fh - tok.fh) <= 2.8 &&
+        !/^【\d+】$/.test(prev.text) && !/^【\d+】$/.test(tok.text)) {
+      const dn = Math.abs(projN(prev, tok.bx, tok.by));
+      const [, pEnd] = spanU(prev, prev.vpBox);
+      const [tStart] = spanU(prev, tok.vpBox);
+      const gap = tStart - pEnd;
+      const crossedH = hLines.some(h => h.y >= Math.min(prev.cy, tok.cy) && h.y <= Math.max(prev.cy, tok.cy) && h.x0 <= prev.cx && h.x1 >= prev.cx);
+      if (dn <= 2.6 && gap >= -2.5 && gap <= 4.5 && !crossedH) {
+        prev.text = tidyText(prev.text + tok.text);
+        prev.raw += tok.raw;
+        prev.vpBox = unionBox(prev.vpBox, tok.vpBox);
+        prev.cx = (prev.vpBox[0] + prev.vpBox[2]) / 2;
+        prev.cy = (prev.vpBox[1] + prev.vpBox[3]) / 2;
+        prev.normBox = normBox(prev.vpBox[0], prev.vpBox[1], prev.vpBox[2], prev.vpBox[3], W, H);
+        continue;
+      }
+    }
+    mergedOther.push(tok);
+  }
+  return [...mergedHoriz, ...mergedOther];
 }
 
 function mergeSegments(segs, isHoriz) {
@@ -396,6 +504,96 @@ function markStrokesInBox(strokes, box, pad = 2) {
   }
 }
 
+function parseVariantTable(tokens, vec, W, H, pageNo, outItems) {
+  const hMerged = mergeSegments(vec.hLines.filter(h => h.x0 < 0.65 * W && h.y < 0.36 * H), true);
+  const vMerged = mergeSegments(vec.vLines.filter(v => v.x < 0.68 * W && v.y0 < 0.36 * H), false);
+  const codeTok = tokens.find(t => !t.used && t.cx < 0.45 * W && t.cy < 0.25 * H && /^(?:CODE|料号|零件代号|代号)$/i.test(t.text) &&
+    tokens.some(o => !o.used && o !== t && Math.abs(o.cy - t.cy) <= 8 && o.cx > t.cx && o.cx < 0.65 * W && /供应商|式样|尺寸|规格|长度|型号|SUPPLIER|STYLE|TYPE/i.test(o.text)));
+  if (!codeTok) return null;
+
+  const hdrBand = tokens.filter(t => !t.used && Math.abs(t.cy - codeTok.cy) <= 8 && t.cx >= codeTok.vpBox[0] - 10 && t.cx < 0.65 * W)
+    .sort((a, b) => a.cx - b.cx);
+  if (hdrBand.length < 2) return null;
+  const hdrY = hdrBand.reduce((s, t) => s + t.cy, 0) / hdrBand.length;
+  const minHx = Math.min(...hdrBand.map(t => t.vpBox[0])), maxHx = Math.max(...hdrBand.map(t => t.vpBox[2]));
+
+  const leftVs = vMerged.filter(v => v.x <= minHx + 6 && v.y0 <= hdrY + 2 && v.y1 >= hdrY + 14);
+  const rightVs = vMerged.filter(v => v.x >= maxHx - 6 && v.y0 <= hdrY + 2 && v.y1 >= hdrY + 14);
+  if (!leftVs.length || !rightVs.length) return null;
+  const vx0 = leftVs[leftVs.length - 1].x, vx1 = rightVs[0].x;
+
+  const tableHLines = hMerged.filter(h => h.x0 <= vx0 + 14 && h.x1 >= vx1 - 14).map(h => h.y).sort((a, b) => a - b);
+  if (tableHLines.length < 3) return null;
+  const hdrTop = [...tableHLines].reverse().find(y => y < hdrY - 2) ?? tableHLines[0];
+  const hdrBot = tableHLines.find(y => y > hdrY + 2) ?? tableHLines[1];
+  const colVs = [...new Set([
+    vx0,
+    ...vMerged.filter(v => v.x > vx0 + 4 && v.x < vx1 - 4 && v.y0 <= hdrBot + 4 && v.y1 >= hdrBot + 8).map(v => v.x),
+    vx1
+  ])].sort((a, b) => a - b);
+
+  // Resolve header name per column interval
+  const colDefs = [];
+  for (let c = 0; c + 1 < colVs.length; c++) {
+    const cx0 = colVs[c], cx1 = colVs[c + 1];
+    const hToks = tokens.filter(t => !t.used && t.cx >= cx0 - 1 && t.cx <= cx1 + 1 && t.cy >= hdrTop - 2 && t.cy <= hdrBot + 2)
+      .sort((a, b) => a.cx - b.cx);
+    hToks.forEach(t => { t.used = true; });
+    const hName = hToks.map(t => t.text).join('') || `COL_${c + 1}`;
+    colDefs.push({ cx0, cx1, name: hName });
+  }
+  // Consume any remaining header tokens
+  for (const t of tokens) {
+    if (!t.used && t.cx >= vx0 - 2 && t.cx <= vx1 + 2 && t.cy >= hdrTop - 2 && t.cy <= hdrBot + 2) t.used = true;
+  }
+  markStrokesInBox(vec.strokes, [vx0, hdrTop, vx1, hdrBot]);
+
+  const rowYs = tableHLines.filter(y => y >= hdrBot - 1);
+  let lastVy = hdrBot;
+  const variants = [];
+  for (let r = 0; r + 1 < rowYs.length; r++) {
+    const ry0 = rowYs[r], ry1 = rowYs[r + 1];
+    if (ry1 - ry0 > 60 || ry1 - ry0 < 6) break;
+    const rToks = tokens.filter(t => !t.used && t.cx >= vx0 - 2 && t.cx <= vx1 + 2 && t.cy >= ry0 - 1 && t.cy <= ry1 + 1);
+    if (!rToks.length) break;
+    lastVy = ry1;
+    rToks.forEach(t => { t.used = true; });
+    markStrokesInBox(vec.strokes, [vx0, ry0, vx1, ry1]);
+
+    const rowMap = {};
+    for (const col of colDefs) {
+      const cToks = rToks.filter(t => t.cx >= col.cx0 - 1 && t.cx <= col.cx1 + 1).sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+      const val = cToks.map(t => t.text).join(' ').trim();
+      if (val) rowMap[col.name] = val;
+    }
+    const codeKey = Object.keys(rowMap).find(k => /^(?:CODE|料号|代号|零件代号)$/i.test(k)) || colDefs[0]?.name;
+    const code = rowMap[codeKey] || '';
+    if (!code) continue;
+    let supplierCode = '', style = '';
+    const dimensions = {};
+    for (const [k, v] of Object.entries(rowMap)) {
+      if (k === codeKey) continue;
+      if (/供应商|SUPPLIER/i.test(k)) supplierCode = v;
+      else if (/式样|规格|类型|STYLE|TYPE/i.test(k)) style = v;
+      else {
+        const dm = k.match(/^(?:尺寸|参数)?\s*([A-Z])$/i);
+        dimensions[dm ? dm[1].toUpperCase() : k] = v;
+      }
+    }
+    const summaryParts = [];
+    if (style) summaryParts.push(`式样: ${style}`);
+    if (supplierCode) summaryParts.push(`供应商代码: ${supplierCode}`);
+    for (const [dk, dv] of Object.entries(dimensions)) summaryParts.push(`${dk}=${dv}`);
+    const valStr = summaryParts.length ? `${code}（${summaryParts.join(' · ')}）` : code;
+    const it = makeItem(valStr, [vx0 + 1, ry0 + 1, vx1 - 1, ry1 - 1], W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', `料号变体 ${code}`);
+    it.variantSpec = { code, supplierCode, style, dimensions };
+    outItems.push(it);
+    variants.push(it.variantSpec);
+  }
+  if (!variants.length) return null;
+  return { box: normBox(vx0, hdrTop, vx1, lastVy, W, H), variants };
+}
+
 async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, outItems) {
   const hMerged = mergeSegments(vec.hLines, true);
   const vMerged = mergeSegments(vec.vLines, false);
@@ -410,8 +608,8 @@ async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, 
   const hdrY = hdrTokens.reduce((s, t) => s + t.cy, 0) / hdrTokens.length;
   // Find enclosing vertical borders around hdrTokens
   const minHx = Math.min(...hdrTokens.map(t => t.vpBox[0])), maxHx = Math.max(...hdrTokens.map(t => t.vpBox[2]));
-  const leftVs = vMerged.filter(v => v.x <= minHx + 5 && v.y0 <= hdrY && v.y1 >= hdrY + 40);
-  const rightVs = vMerged.filter(v => v.x >= maxHx - 5 && v.y0 <= hdrY && v.y1 >= hdrY + 40);
+  const leftVs = vMerged.filter(v => v.x <= minHx + 5 && v.y0 <= hdrY && v.y1 >= hdrY + 32);
+  const rightVs = vMerged.filter(v => v.x >= maxHx - 5 && v.y0 <= hdrY && v.y1 >= hdrY + 32);
   if (!leftVs.length || !rightVs.length) return;
   const tx0 = leftVs[leftVs.length - 1].x, tx1 = rightVs[0].x;
   const tw = tx1 - tx0;
@@ -441,7 +639,7 @@ async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, 
   markStrokesInBox(vec.strokes, [tx0, hdrTopLine, tx1, hdrBotLine]);
 
   // Identify column X dividers inside the revision table
-  const colVs = vMerged.filter(v => v.x >= tx0 - 2 && v.x <= tx1 + 2 && v.y0 <= hdrBotLine + 5 && v.y1 >= hdrBotLine + 20).map(v => v.x).sort((a, b) => a - b);
+  const colVs = vMerged.filter(v => v.x >= tx0 - 2 && v.x <= tx1 + 2 && v.y0 <= hdrBotLine + 5 && v.y1 >= hdrBotLine + 16).map(v => v.x).sort((a, b) => a - b);
   const changeTok = hdrTokens.find(t => /^CHANGE|更改/i.test(t.text));
   let changeX0 = tx0 + tw * 0.25, changeX1 = tx0 + tw * 0.75;
   if (changeTok && colVs.length >= 2) {
@@ -453,12 +651,12 @@ async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, 
   // Iterate data rows below hdrBotLine (stop when row height jumps > 95pt, i.e., end of revision table)
   const rowYs = tableHLines.filter(y => y >= hdrBotLine - 1);
   let lastRowY = hdrBotLine;
+  let prevVer = '';
   for (let r = 0; r + 1 < rowYs.length; r++) {
     const ry0 = rowYs[r], ry1 = rowYs[r + 1];
     if (ry1 - ry0 > 95) break;
-    if (ry1 - ry0 < 8) continue;
-    lastRowY = ry1;
-    const rToks = tokens.filter(t => !t.used && t.cx >= tx0 && t.cx <= tx1 && t.cy >= ry0 && t.cy <= ry1);
+    if (ry1 - ry0 < 7.5) continue;
+    const rToks = tokens.filter(t => !t.used && t.cx >= tx0 && t.cx <= tx1 && t.cy >= ry0 - 0.8 && t.cy <= ry1 + 0.8);
     for (const t of rToks) t.used = true;
 
     // Check if CHANGE cell has uncovered strokes (e.g. Rev 1.2 stroked text)
@@ -470,24 +668,40 @@ async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, 
     }
     markStrokesInBox(vec.strokes, [tx0, ry0, tx1, ry1]);
     if (!rToks.length && !ocrChange) continue;
+    lastRowY = ry1;
 
     // Extract version, zone, change, author, date by column position
-    const revTok = rToks.find(t => t.cx < changeX0 && /^(?:\d+\.\d+|[A-Z]\d?)$/.test(t.text));
-    const zoneToks = rToks.filter(t => t !== revTok && t.cx < changeX0).sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+    const revTok = rToks.find(t => t.cx < changeX0 && /^(?:\d+\.\d*|[A-Z]\d?)$/.test(t.text));
+    const zoneToks = rToks.filter(t => t !== revTok && t.cx < changeX0 && !/^[-—]$/.test(t.text)).sort((a, b) => a.cy - b.cy || a.cx - b.cx);
     const rightToks = rToks.filter(t => t.cx > changeX1).sort((a, b) => a.cx - b.cx || a.cy - b.cy);
-    const dateParts = rightToks.filter(t => /^[\d.\-]+$/.test(t.text)).map(t => t.text).join('').replace(/-\s*/g, '');
-    const authorParts = rightToks.filter(t => !/^[\d.\-]+$/.test(t.text)).map(t => t.text).join(' ');
+    const dateParts = [];
+    const authorParts = [];
+    for (const rt of rightToks) {
+      const dm = rt.text.match(/^(.*?)(\d{4}\.\d{1,2}\.\d{1,2})$/);
+      if (dm) {
+        if (dm[1].trim()) authorParts.push(dm[1].trim());
+        dateParts.push(dm[2]);
+      } else if (/^[\d.\-]+$/.test(rt.text)) {
+        dateParts.push(rt.text.replace(/-\s*/g, ''));
+      } else {
+        authorParts.push(rt.text);
+      }
+    }
     const changeText = changeToks.length
-      ? changeToks.sort((a, b) => Math.abs(a.cy - b.cy) > 4 ? a.cy - b.cy : a.cx - b.cx).map(t => t.text).join('').replace(/-\s*/g, '')
+      ? changeToks.sort((a, b) => Math.abs(a.cy - b.cy) > 3.5 ? a.cy - b.cy : a.cx - b.cx).map(t => t.text).join(' ').replace(/-\s*/g, '').replace(/\s+/g, ' ').trim()
       : ocrChange;
     const zoneText = zoneToks.map(t => t.text).join(' ');
-    const ver = revTok?.text || String(r + 1);
-    const meta = [dateParts, authorParts, zoneText].filter(Boolean).join(' · ');
+    let ver = revTok?.text || String(r + 1);
+    if (/^\d+\.$/.test(ver) && /^\d+\.\d+$/.test(prevVer) && prevVer.startsWith(ver)) {
+      ver = `${ver}${Number(prevVer.split('.')[1]) + 1}`;
+    }
+    prevVer = ver;
+    const meta = [dateParts.join(''), authorParts.join(' '), zoneText].filter(Boolean).join(' · ');
     const val = [meta, changeText].filter(Boolean).join('。');
     if (!val) continue;
     outItems.push(makeItem(val, [tx0 + 2, ry0 + 1, tx1 - 2, ry1 - 1], W, H, pageNo, 'PDF', outItems.length + 1, '版本记录', '版本 ' + ver));
   }
-  return normBox(tx0, ty0, tx1, Math.min(ty1, lastRowY), W, H);
+  return normBox(tx0, ty0, tx1, Math.min(ty1, Math.max(lastRowY, hdrBotLine + 10)), W, H);
 }
 
 async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner, outItems) {
@@ -516,7 +730,7 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
   const tbY1 = allBottomHs.length ? Math.max(...allBottomHs.map(h => h.y)) : Math.max(...rightCandH.map(h => h.y));
   if (!(tbX1 > tbX0 + 100 && tbY1 > tbY0 + 60)) return;
   const tbHLines = hMerged
-    .filter(h => h.y >= tbY0 - 3 && h.y <= tbY1 + 3 && h.x1 > tbX0 + 15 && h.x0 < tbX1 - 15)
+    .filter(h => h.y >= tbY0 - 3 && h.y <= tbY1 + 3 && h.x1 > tbX0 + 8 && h.x0 < tbX1 - 8)
     .map(h => ({ y: h.y, x0: Math.max(tbX0, h.x0), x1: Math.min(tbX1, h.x1) }));
   const tbVLines = vMerged
     .filter(v => v.x >= tbX0 - 3 && v.x <= tbX1 + 3 && v.y1 > tbY0 + 5 && v.y0 < tbY1 - 5)
@@ -614,9 +828,9 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
       for (const tx of texts) {
         hLab = matchHeader(tx) ||
           (/\bSIZE\b/i.test(tx) ? '图幅' : null) ||
-          (/3D\s*Rev/i.test(tx) && cell.box[0] < tbX1 - 80 ? '三维模型版本' : null) ||
+          (/3D\s*Rev/i.test(tx) ? '三维模型版本' : null) ||
           (/3D\s*Sta/i.test(tx) ? '三维模型状态' : null) ||
-          (/2D\s*Rev/i.test(tx) && cell.box[0] < tbX1 - 80 ? '二维图版本' : null) ||
+          (/2D\s*Rev/i.test(tx) ? '二维图版本' : null) ||
           (/2D\s*Sta/i.test(tx) ? '二维图状态' : null);
         if (hLab) break;
       }
@@ -654,21 +868,25 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
       outItems.push(makeItem(val, copyBox, W, H, pageNo, pToks.length ? 'PDF' : 'OCR', outItems.length + 1, '其他标注', '版权及使用声明'));
       continue;
     }
-    // 2) CAD DRAWING NOT TO BE MODIFIED / DO NOT SCALE
-    if (/CAD\s*DRAWING\s*NOT\s*TO\s*BE|DO\s*NOT\s*SCALE/i.test(combinedAll) && !pToks.length) {
-      const txt = tidyText(combinedOcr);
+    // 2) CAD DRAWING NOT TO BE MODIFIED / DO NOT SCALE standalone cell
+    if (/^(?:CAD\s*DRAWING\s*NOT\s*TO\s*BE[\sA-Z]*|DO\s*NOT\s*SCALE)$/i.test(tidyText(combinedAll))) {
+      const txt = tidyText(pToks.length ? pToks.map(t => t.text).join(' ') : combinedOcr);
       const lbl = /DO\s*NOT\s*SCALE/i.test(txt) ? '量取说明' : 'CAD 图纸说明';
-      outItems.push(makeItem(txt, cell.box, W, H, pageNo, 'OCR', outItems.length + 1, '其他标注', lbl));
+      const src = pToks.length ? 'PDF' : 'OCR';
+      outItems.push(makeItem(txt, cell.box, W, H, pageNo, src, outItems.length + 1, '其他标注', lbl));
       continue;
     }
     // 3) Projection & standard cell (3RD ANGLE PROJECTION / DRAWN TO AS 1100)
     if (/ANGLE\s*PROJECTION|DRAWN\s*TO/i.test(combinedAll)) {
-      for (const o of oToks) {
-        if (/3RD\s*ANGLE\s*PROJECTION/i.test(o.text)) {
-          outItems.push(makeItem('3RD ANGLE PROJECTION', o.vpBox, W, H, pageNo, 'OCR', outItems.length + 1, '基本信息', '投影方式'));
+      const projSrc = oToks.length
+        ? oToks.map(o => ({ text: o.text, vpBox: o.vpBox, src: 'OCR' }))
+        : (/AS\s*1100/i.test(combinedAll) ? pToks.map(t => ({ text: t.text, vpBox: t.vpBox, src: 'PDF' })) : []);
+      for (const o of projSrc) {
+        if (/3RD\s*ANGLE\s*PROJECTION|FIRST\s*ANGLE\s*PROJECTION/i.test(o.text)) {
+          outItems.push(makeItem(tidyText(o.text), o.vpBox, W, H, pageNo, o.src, outItems.length + 1, '基本信息', '投影方式'));
         } else if (/DRAWN\s*TO\s*(.+)/i.test(o.text)) {
           const m = o.text.match(/DRAWN\s*TO\s*(.+)/i);
-          outItems.push(makeItem(m[1].trim(), o.vpBox, W, H, pageNo, 'OCR', outItems.length + 1, '基本信息', '制图标准'));
+          outItems.push(makeItem(m[1].trim(), o.vpBox, W, H, pageNo, o.src, outItems.length + 1, '基本信息', '制图标准'));
         }
       }
       continue;
@@ -681,10 +899,10 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
       const rightP = pToks.filter(t => t.cx > splitX);
       const rightO = oToks.filter(o => o.vpBox[2] > splitX);
       outItems.push(makeItem(compTok.text, compTok.vpBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', '公司名称'));
-      for (const ot of oToks) {
-        if (/Add\s*[:：]?\s*(.+)/i.test(ot.text)) {
-          const addr = ot.text.replace(/^.*Add\s*[:：]?\s*/i, '').trim();
-          outItems.push(makeItem(addr, ot.vpBox, W, H, pageNo, 'OCR', outItems.length + 1, '基本信息', '公司地址'));
+      for (const txObj of [...pToks.filter(t => t !== compTok && t.cx <= splitX), ...oToks]) {
+        if (/Add\s*[:：]?\s*(.+)/i.test(txObj.text)) {
+          const addr = txObj.text.replace(/^.*Add\s*[:：]?\s*/i, '').trim();
+          outItems.push(makeItem(addr, txObj.vpBox, W, H, pageNo, pToks.includes(txObj) ? 'PDF' : 'OCR', outItems.length + 1, '基本信息', '公司地址'));
         }
       }
       // Check right-side version numbers (e.g. 3D Rev. 1.0 / 2D Rev. 2.0)
@@ -700,8 +918,43 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
       continue;
     }
 
+    // 3.8) Split horizontally merged multi-header Title Block cells (e.g. PART NAME + MATERIAL or CHECKED + MATERIALS ENG)
+    const hdrToksInCell = pToks.filter(pt => matchHeader(pt.text)).sort((a, b) => a.vpBox[0] - b.vpBox[0]);
+    if (hdrToksInCell.length >= 2 && hdrToksInCell[hdrToksInCell.length - 1].vpBox[0] - hdrToksInCell[0].vpBox[0] >= 18) {
+      const subRanges = hdrToksInCell.map((ht, idx) => ({
+        hdr: ht,
+        hLabel: matchHeader(ht.text),
+        x0: idx === 0 ? cell.box[0] - 2 : hdrToksInCell[idx].vpBox[0] - 3,
+        x1: idx + 1 < hdrToksInCell.length ? hdrToksInCell[idx + 1].vpBox[0] - 3 : cell.box[2] + 2
+      }));
+      for (const sr of subRanges) {
+        let subLabel = sr.hLabel;
+        if (subLabel === '日期') {
+          const aboveCell = cellObjs.find(other => Math.abs(other.box[3] - cell.box[1]) < 6 && other.box[0] < sr.x1 && other.box[2] > sr.x0);
+          const aboveRole = aboveCell?.subRoles?.find(r => Math.abs(r.x0 - sr.x0) < 18)?.role || aboveCell?.resolvedRole;
+          if (aboveRole === '制图人') subLabel = '制图日期';
+          else if (aboveRole === '审核栏') subLabel = '审核日期栏';
+          else if (aboveRole === '材料工程师') subLabel = '材料日期栏';
+          else if (aboveRole === '批准栏') subLabel = '批准日期栏';
+          else subLabel = dateLabels[Math.min(dateCounter++, dateLabels.length - 1)];
+        }
+        cell.subRoles ??= [];
+        cell.subRoles.push({ x0: sr.x0, role: subLabel });
+        const subVals = pToks.filter(pt => pt !== sr.hdr && !hdrToksInCell.includes(pt) && pt.cx >= sr.x0 && pt.cx <= sr.x1);
+        if (!subVals.length) continue;
+        if (subLabel === '材料牌号' && subVals.length >= 2 && /^t\s*=/i.test(subVals[subVals.length - 1].text)) {
+          const thickTok = subVals.pop();
+          outItems.push(makeItem(subVals.map(t => t.text).join(' '), subVals[0].vpBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', '材料牌号'));
+          outItems.push(makeItem(thickTok.text, thickTok.vpBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', '材料厚度'));
+        } else {
+          const vBox = subVals.map(t => t.vpBox).reduce(unionBox);
+          outItems.push(makeItem(subVals.map(t => t.text).join(' '), vBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', subLabel));
+        }
+      }
+      continue;
+    }
+
     // 4) Standard Header + Value cell
-    // Look for header in PDF tokens (e.g. mounting-plate.pdf) or stroked OCR lines or inheritedLabel
     let label = cell.inheritedLabel || null;
     const valPdf = [];
     for (const pt of pToks) {
@@ -719,17 +972,26 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
     }
 
     if (label === '日期') {
-      // Match role from cell directly above (DRAWN / CHECKED / APPROVED)
       const aboveCell = cellObjs.find(other => Math.abs(other.box[0] - cell.box[0]) < 10 && Math.abs(other.box[3] - cell.box[1]) < 6);
       if (aboveCell?.resolvedRole === '制图人') label = '制图日期';
       else if (aboveCell?.resolvedRole === '审核栏') label = '审核日期栏';
+      else if (aboveCell?.resolvedRole === '材料工程师') label = '材料日期栏';
       else if (aboveCell?.resolvedRole === '批准栏') label = '批准日期栏';
       else label = dateLabels[Math.min(dateCounter++, dateLabels.length - 1)];
     }
     cell.resolvedRole = label;
 
     if (label) {
-      if (!valPdf.length) continue; // Empty value cell (e.g. blank DATE or MATERIALS ENG cell)
+      if (!valPdf.length) continue;
+      // Split out embedded "DO NOT SCALE" inside SCALE cell
+      if (label === '图纸比例' && valPdf.length >= 2) {
+        const dnsIdx = valPdf.findIndex(t => /^DO\s*NOT\s*SCALE$/i.test(t.text));
+        if (dnsIdx >= 0) {
+          const dnsTok = valPdf.splice(dnsIdx, 1)[0];
+          outItems.push(makeItem('DO NOT SCALE', dnsTok.vpBox, W, H, pageNo, 'PDF', outItems.length + 1, '其他标注', '量取说明'));
+        }
+      }
+      if (!valPdf.length) continue;
       if (label === '材料牌号' && valPdf.length >= 2 && /^t\s*=/i.test(valPdf[valPdf.length - 1].text)) {
         const thickTok = valPdf.pop();
         const matVal = valPdf.map(t => t.text).join(' ');
@@ -738,8 +1000,7 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
       } else {
         let vStr = valPdf.map(t => t.text).join(' ');
         if (label === '重量' && /^\d+(\.\d+)?$/.test(vStr)) vStr += ' g';
-        // Use REVISION -> 版本 on simple English sheets
-        const finalLabel = (label === '二维图版本' && !/2D/i.test(combinedAll)) ? '版本' : label;
+        const finalLabel = (label === '二维图版本' && !/2D/i.test(combinedAll) && !cell.inheritedLabel) ? '版本' : label;
         const vBox = valPdf.map(t => t.vpBox).reduce(unionBox);
         outItems.push(makeItem(vStr, vBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', finalLabel));
       }
@@ -750,6 +1011,9 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
     for (const pt of pToks) {
       if (/CO\.,?\s*LTD|公司|厂/i.test(pt.text)) {
         outItems.push(makeItem(pt.text, pt.vpBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', '公司名称'));
+      } else if (/^Add\s*[:：]?\s*(.+)/i.test(pt.text)) {
+        const addr = pt.text.replace(/^Add\s*[:：]?\s*/i, '').trim();
+        outItems.push(makeItem(addr, pt.vpBox, W, H, pageNo, 'PDF', outItems.length + 1, '基本信息', '公司地址'));
       } else {
         outItems.push(makeItem(pt.text, pt.vpBox, W, H, pageNo, 'PDF', outItems.length + 1));
       }
@@ -986,13 +1250,31 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     }
   }
 
-  // 3) Handle standalone single uppercase letters: keep ONLY boxed Datum Symbols [A], [B], [C], [D]
+  // 3) Handle standalone single uppercase letters: keep ONLY boxed Datum Symbols [A], [B], [C], [D] (or parametric ref "(J)", "(K)")
   for (const t of tokens) {
     if (t.used || !/^[A-Z]$/.test(t.text)) continue;
-    const boxRect = vec.rects.find(r => r.w >= 11 && r.w <= 28 && r.h >= 11 && r.h <= 28 && t.cx >= r.x0 && t.cx <= r.x1 && t.cy >= r.y0 && t.cy <= r.y1);
-    t.used = true;
+    let b = null;
+    const boxRect = vec.rects.find(r => r.w >= 6 && r.w <= 28 && r.h >= 6 && r.h <= 28 && t.cx >= r.x0 - 0.5 && t.cx <= r.x1 + 0.5 && t.cy >= r.y0 - 0.5 && t.cy <= r.y1 + 0.5);
     if (boxRect) {
-      const b = [boxRect.x0, boxRect.y0, boxRect.x1, boxRect.y1];
+      b = [boxRect.x0, boxRect.y0, boxRect.x1, boxRect.y1];
+    } else {
+      // AutoCAD often draws Datum box [A]/[B] as separate 6~24pt walls where one edge may extend onto its leader line
+      const topH = vec.hLines.find(h => (h.x1 - h.x0) <= 85 && h.x0 <= t.cx - 1.2 && h.x1 >= t.cx + 1.2 && h.y <= t.cy - 1.2 && h.y >= t.cy - 14);
+      const botH = vec.hLines.find(h => (h.x1 - h.x0) <= 85 && h.x0 <= t.cx - 1.2 && h.x1 >= t.cx + 1.2 && h.y >= t.cy + 1.2 && h.y <= t.cy + 14);
+      const leftV = vec.vLines.find(v => (v.y1 - v.y0) <= 85 && v.y0 <= t.cy - 1.2 && v.y1 >= t.cy + 1.2 && v.x <= t.cx - 1.2 && v.x >= t.cx - 14);
+      const rightV = vec.vLines.find(v => (v.y1 - v.y0) <= 85 && v.y0 <= t.cy - 1.2 && v.y1 >= t.cy + 1.2 && v.x >= t.cx + 1.2 && v.x <= t.cx + 14);
+      const shortWalls = [topH && (topH.x1 - topH.x0) <= 28, botH && (botH.x1 - botH.x0) <= 28, leftV && (leftV.y1 - leftV.y0) <= 28, rightV && (rightV.y1 - rightV.y0) <= 28].filter(Boolean).length;
+      if (topH && botH && (leftV || rightV) && shortWalls >= 2) {
+        const halfW = rightV && leftV ? null : 4.2;
+        const x0 = leftV ? leftV.x : (rightV ? rightV.x - (botH.y - topH.y) : t.cx - halfW);
+        const x1 = rightV ? rightV.x : (leftV ? leftV.x + (botH.y - topH.y) : t.cx + halfW);
+        if (x1 - x0 >= 5.0 && x1 - x0 <= 28 && botH.y - topH.y >= 5.0 && botH.y - topH.y <= 28) {
+          b = [x0, topH.y, x1, botH.y];
+        }
+      }
+    }
+    t.used = true;
+    if (b) {
       markStrokesInBox(vec.strokes, b);
       outItems.push(makeItem(t.text, b, W, H, pageNo, 'PDF', outItems.length + 1, '其他标注', '基准 ' + t.text));
     }
@@ -1025,6 +1307,21 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     }
   }
 
+  // Pre-merge quantity prefix "<d>-" with collinear dimension ("2-" + "1.50" -> "2-1.50")
+  for (const qTok of tokens) {
+    if (qTok.used || !/^\d{1,2}-$/.test(qTok.text)) continue;
+    const nxt = tokens.find(t => !t.used && t !== qTok && Math.abs(t.theta - qTok.theta) < 0.12 && /^[ØΦφ⌀Rr]?\d+(?:\.\d+)?$/.test(t.text) && (() => {
+      const du = (t.cx - qTok.cx) * qTok.ux + (t.cy - qTok.cy) * qTok.uy;
+      const dn = Math.abs((t.cx - qTok.cx) * qTok.nx + (t.cy - qTok.cy) * qTok.ny);
+      return du > 0 && du <= 26 && dn <= 4.5;
+    })());
+    if (nxt) {
+      qTok.used = true;
+      nxt.text = qTok.text + nxt.text;
+      nxt.vpBox = unionBox(qTok.vpBox, nxt.vpBox);
+    }
+  }
+
   // Pre-merge standalone roughness/hardness prefixes ("Ra" + "0.8" -> "Ra 0.8", "HRC" + "45-50" -> "HRC 45-50")
   for (const rTok of tokens) {
     if (rTok.used || !/^(?:Ra|Rz|Ry|Rq|HRC|HBW|HV)$/i.test(rTok.text)) continue;
@@ -1041,15 +1338,17 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     }
   }
 
-  // Pre-merge collinear prefix/suffix tokens ("30.8" + "MAX", "min" + "R0.8")
+  // Pre-merge collinear prefix/suffix tokens ("30.8" + "MAX", "min" + "R0.8", "3、拉伸100%时:7.4N" + "min")
   for (const t of tokens) {
     if (t.used) continue;
     if (/^(?:min|MAX)$/i.test(t.text)) {
-      const partner = tokens.find(o => !o.used && o !== t && Math.abs(o.theta - t.theta) < 0.12 && /\d/.test(o.text) && (() => {
+      const partner = tokens.find(o => !o.used && o !== t && Math.abs(o.theta - t.theta) < 0.12 &&
+        (/\d(?:[Nn%°]|mm|μm|um)?\s*$/.test(o.text)) &&
+        !(/^\d+\s*[、.．]/.test(o.text) && Math.abs(t.cy - o.cy) > 3.5) && (() => {
         const dx = t.cx - o.cx, dy = t.cy - o.cy;
         const dn = Math.abs(dx * o.nx + dy * o.ny);
         const edgeGap = Math.max(0, Math.max(t.vpBox[0] - o.vpBox[2], o.vpBox[0] - t.vpBox[2], t.vpBox[1] - o.vpBox[3], o.vpBox[1] - t.vpBox[3]));
-        return dn <= 5.5 && edgeGap <= 24;
+        return dn <= 4.5 && edgeGap <= 22;
       })());
       if (partner) {
         t.used = true;
@@ -1077,12 +1376,12 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
   };
 
   // 5) Assemble base dimensions with stacked upper/lower deviations, leading ⌀, trailing ±, and |8
-  // Exclude Chinese prose annotations (e.g. "（在L2处测量）", "【28】尺寸测量区域") so Step 6 handles them
-  const dimBases = tokens.filter(t => !t.used && /\d/.test(t.text) && !/^【/.test(t.text) && !/[\u4e00-\u9fff]{2}/.test(t.text)).sort((a, b) => b.fh - a.fh);
+  // Exclude Chinese prose annotations & hardness scale notes (e.g. "(JIS A 58.5~68.3)") so Step 6 handles them
+  const dimBases = tokens.filter(t => !t.used && /\d/.test(t.text) && !/^【/.test(t.text) && !/^±/.test(t.text) &&
+    !/\b(?:JIS|IRHD|GB\/?T|ISO|ASTM)\b/i.test(t.text) && !/[\u4e00-\u9fff]{2}/.test(t.text)).sort((a, b) => b.fh - a.fh);
 
   for (const base of dimBases) {
     if (base.used) continue;
-    // Skip pure small deviation tokens if a larger base exists right before them
     const baseEndU = Math.max(...[
       localCoords(base, base.vpBox[0], base.vpBox[1])[0],
       localCoords(base, base.vpBox[2], base.vpBox[3])[0],
@@ -1091,7 +1390,7 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     ]);
 
     // Find stacked upper/lower deviation tokens right after baseEndU
-    const devs = tokens.filter(t => !t.used && t !== base && t.fh <= base.fh * 0.85 &&
+    const devs = tokens.filter(t => !t.used && t !== base && t.fh <= base.fh * 0.88 &&
       /^[+\-−]?\d+(?:\.\d+)?°?$/.test(t.text) && Math.abs(t.theta - base.theta) < 0.18 && (() => {
         const [u, n] = localCoords(base, t.bx, t.by);
         return u >= baseEndU - 3 && u <= baseEndU + 22 && Math.abs(n) <= base.fh * 1.15;
@@ -1100,6 +1399,21 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     let curBox = [...base.vpBox];
     let valStr = base.text;
     let hasStacked = false;
+
+    // Check adjacent collinear symmetric ± tolerance token (e.g. smaller-font "±0.10" right after "10.30" or "24.30")
+    if (devs.length < 2 && !/±/.test(valStr)) {
+      const pmTok = tokens.find(t => !t.used && t !== base && /^±\s*\d+(?:\.\d+)?°?$/.test(t.text) &&
+        Math.abs(t.theta - base.theta) < 0.22 && (() => {
+          const [u, n] = localCoords(base, t.cx, t.cy);
+          return u >= baseEndU - 2 && u <= baseEndU + 28 && Math.abs(n) <= base.fh * 1.15;
+        })());
+      if (pmTok) {
+        pmTok.used = true;
+        hasStacked = true;
+        curBox = unionBox(curBox, pmTok.vpBox);
+        valStr += pmTok.text.replace(/\s+/g, '');
+      }
+    }
 
     // Check adjacent collinear ISO tolerance zone token (e.g. "⌀12" + "h6" -> "⌀12 h6")
     const isoTok = tokens.find(t => !t.used && t !== base && /^(?:[A-HJ-ZCDE]{1,2}|[a-hj-zcde]{1,2})\d{1,2}$/.test(t.text) &&
@@ -1121,7 +1435,6 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
 
     if (devs.length >= 2) {
       hasStacked = true;
-      // Sort by normal coordinate n (more negative n = higher visually above baseline in top-down screen frame)
       devs.sort((a, b) => localCoords(base, a.bx, a.by)[1] - localCoords(base, b.bx, b.by)[1]);
       const formatted = devs.slice(0, 2).map(d => {
         d.used = true;
@@ -1145,21 +1458,31 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
       valStr += ` ${pipeTok.text}`;
     }
 
-    // Check leading vector ⌀ symbol right before base (u in [-15..-1], n in [-fh..0.2*fh])
+    // Check leading standalone AIGDT "⌀" token or vector ⌀ symbol right before base
     if (/^\d/.test(valStr)) {
-      const leadStrokes = vec.strokes.filter(s => !s.used && (() => {
-        const scx = (s.x0 + s.x1) / 2, scy = (s.y0 + s.y1) / 2;
-        const [u, n] = localCoords(base, scx, scy);
-        return u >= -15 && u <= -0.5 && n >= -base.fh * 1.05 && n <= base.fh * 0.25 && s.w <= 14 && s.h <= 14;
+      const diaTok = tokens.find(t => !t.used && t.text === '⌀' && Math.abs(t.theta - base.theta) < 0.22 && (() => {
+        const [u, n] = localCoords(base, t.cx, t.cy);
+        return u >= -16 && u <= 2 && Math.abs(n) <= base.fh * 0.9;
       })());
-      if (leadStrokes.length >= 2) {
-        const sBox = [Math.min(...leadStrokes.map(s => s.x0)), Math.min(...leadStrokes.map(s => s.y0)), Math.max(...leadStrokes.map(s => s.x1)), Math.max(...leadStrokes.map(s => s.y1))];
-        const spanW = sBox[2] - sBox[0], spanH = sBox[3] - sBox[1];
-        const insideRect = vec.rects.some(r => r.w < 30 && r.h < 30 && sBox[0] >= r.x0 - 1 && sBox[2] <= r.x1 + 1 && sBox[1] >= r.y0 - 1 && sBox[3] <= r.y1 + 1);
-        if (!insideRect && spanW >= 3.5 && spanW <= 14 && spanH >= 3.5 && spanH <= 14) {
-          leadStrokes.forEach(s => { s.used = true; });
-          curBox = unionBox(curBox, sBox);
-          valStr = '⌀' + valStr;
+      if (diaTok) {
+        diaTok.used = true;
+        curBox = unionBox(curBox, diaTok.vpBox);
+        valStr = '⌀' + valStr;
+      } else {
+        const leadStrokes = vec.strokes.filter(s => !s.used && (() => {
+          const scx = (s.x0 + s.x1) / 2, scy = (s.y0 + s.y1) / 2;
+          const [u, n] = localCoords(base, scx, scy);
+          return u >= -15 && u <= -0.5 && n >= -base.fh * 1.05 && n <= base.fh * 0.25 && s.w <= 14 && s.h <= 14;
+        })());
+        if (leadStrokes.length >= 2) {
+          const sBox = [Math.min(...leadStrokes.map(s => s.x0)), Math.min(...leadStrokes.map(s => s.y0)), Math.max(...leadStrokes.map(s => s.x1)), Math.max(...leadStrokes.map(s => s.y1))];
+          const spanW = sBox[2] - sBox[0], spanH = sBox[3] - sBox[1];
+          const insideRect = vec.rects.some(r => r.w < 30 && r.h < 30 && sBox[0] >= r.x0 - 1 && sBox[2] <= r.x1 + 1 && sBox[1] >= r.y0 - 1 && sBox[3] <= r.y1 + 1);
+          if (!insideRect && spanW >= 3.5 && spanW <= 14 && spanH >= 3.5 && spanH <= 14) {
+            leadStrokes.forEach(s => { s.used = true; });
+            curBox = unionBox(curBox, sBox);
+            valStr = '⌀' + valStr;
+          }
         }
       }
     }
@@ -1173,7 +1496,6 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
         return u >= baseEndU + 0.5 && u <= baseEndU + 44 && n >= -base.fh * 1.0 && n <= base.fh * 0.25 && s.w <= 12 && s.h <= 12;
       })());
       if (candAfter.length >= 8) {
-        // Sort by u coordinate and keep contiguous glyph run starting within 10pt of baseEndU
         const withU = candAfter.map(s => ({ s, u0: localCoords(base, (s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2)[0] })).sort((a, b) => a.u0 - b.u0);
         if (withU[0].u0 <= baseEndU + 10) {
           const run = [withU[0]];
@@ -1183,7 +1505,6 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
           }
           const uSpan = run[run.length - 1].u0 - run[0].u0;
           if (run.length >= 8 && uSpan >= 12) {
-            // Skip first ~8pt (the ± symbol itself) and OCR only the trailing digit strokes!
             const pmStart = run[0].u0;
             const digitStrokes = run.filter(x => x.u0 >= pmStart + 7.2).map(x => x.s);
             if (digitStrokes.length >= 4) {
@@ -1211,6 +1532,8 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     }
 
     base.used = true;
+    // Skip stray 1-2 digit numbers right inside Title Block / Revision margins that weren't dimensions
+    if (/^0\d?$/.test(valStr) && base.fh < 5.5) continue;
     if (exactRect) curBox = unionBox(curBox, [exactRect.x0, exactRect.y0, exactRect.x1, exactRect.y1]);
     markStrokesInBox(vec.strokes, curBox, 1);
     const it = makeItem(valStr, curBox, W, H, pageNo, 'PDF', outItems.length + 1);
@@ -1219,19 +1542,35 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     if (it.category === '尺寸与公差') pairTargets.push(it);
   }
 
-  // 6) Remaining unused PDF tokens (notes, labels, general annotations)
-  const rem = tokens.filter(t => !t.used).sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+  // 5b) Bind special characteristic markers ("▲" critical characteristic) to adjacent dimension/GD&T
+  const edgeDistVP = (a, b) => Math.hypot(Math.max(0, Math.max(a[0] - b[2], b[0] - a[2])), Math.max(0, Math.max(a[1] - b[3], b[1] - a[3])));
+  for (const spTok of tokens) {
+    if (spTok.used || !/^[▲★◆]$/.test(spTok.text)) continue;
+    const near = pairTargets.reduce((best, cand) => {
+      const d = edgeDistVP(spTok.vpBox, cand._vp);
+      return d < (best?.d ?? 26) ? { cand, d } : best;
+    }, null)?.cand;
+    if (near) {
+      spTok.used = true;
+      near.specialChar = spTok.text;
+      if (!near.label.includes('关键特性')) near.label = `▲关键特性·${near.label}`;
+      near._vp = unionBox(near._vp, spTok.vpBox);
+      near.box = normBox(near._vp[0], near._vp[1], near._vp[2], near._vp[3], W, H);
+    }
+  }
+
+  // 6) Remaining unused PDF tokens (numbered technical notes, measurement labels, general annotations)
+  const rem = tokens.filter(t => !t.used).sort((a, b) => (Math.abs(a.cy - b.cy) > 3.5 ? a.cy - b.cy : a.cx - b.cx));
   for (let i = 0; i < rem.length; i++) {
     const t = rem[i];
     if (t.used) continue;
     t.used = true;
-    if (/^(?:GENERAL\s*NOTES|技术要求|\/)$/i.test(t.text)) continue;
+    if (/^(?:GENERAL\s*NOTES|技术要求|注记?[:：]?|\/|⌀|±)$/.test(t.text)) continue;
 
     // Attach auxiliary measurement modifiers like "（在L2处测量）" or "法兰平面宽度" to adjacent dimension/GD&T item
     if (/^(?:[（(]?.*在\s*L\s*\d.*测量[)）]?|法兰平面宽度)$/.test(t.text)) {
-      const edgeD = (a, b) => Math.hypot(Math.max(0, Math.max(a[0] - b[2], b[0] - a[2])), Math.max(0, Math.max(a[1] - b[3], b[1] - a[3])));
       const nearDim = pairTargets.reduce((best, cand) => {
-        const d = edgeD(t.vpBox, cand._vp);
+        const d = edgeDistVP(t.vpBox, cand._vp);
         return d < (best?.d ?? 46) ? { cand, d } : best;
       }, null)?.cand;
       if (nearDim) {
@@ -1240,7 +1579,7 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
           nearDim._vp = unionBox(nearDim._vp, t.vpBox);
         } else {
           nearDim.value += '，' + t.text.replace(/^[（(]|[)）]$/g, '');
-          if (edgeD(t.vpBox, nearDim._vp) <= 12) nearDim._vp = unionBox(nearDim._vp, t.vpBox);
+          if (edgeDistVP(t.vpBox, nearDim._vp) <= 12) nearDim._vp = unionBox(nearDim._vp, t.vpBox);
         }
         nearDim.box = normBox(nearDim._vp[0], nearDim._vp[1], nearDim._vp[2], nearDim._vp[3], W, H);
         continue;
@@ -1248,6 +1587,27 @@ async function parseMainDrawing(tokens, vec, canvas, W, H, pageNo, ocrDigitsRunn
     }
 
     let txt = t.text, b = [...t.vpBox];
+    const isNumberedNote = /^\d+\s*[、.．]/.test(txt);
+    if (isNumberedNote) {
+      // Absorb same-line segments and wrapped continuation lines directly below this numbered note (before next numbered clause)
+      while (true) {
+        const nxt = rem.find(o => !o.used &&
+          !/^\d+\s*[、.．]/.test(o.text) &&
+          !/^(?:PART\s*NAME|MATERIAL|SCALE|CODE|SIZE|DRAWN|CHECKED|APPROVED|DATE)$/i.test(o.text) &&
+          o.vpBox[0] >= b[0] - 8 && o.vpBox[0] <= b[2] + 24 &&
+          o.vpBox[1] >= b[1] - 3 && o.vpBox[1] - b[3] <= 18);
+        if (!nxt) break;
+        nxt.used = true;
+        const sameLine = Math.abs(nxt.cy - ((b[1] + b[3]) / 2)) <= 5;
+        txt = tidyText(txt + (sameLine ? '' : ' ') + nxt.text);
+        b = unionBox(b, nxt.vpBox);
+      }
+      const it = makeItem(txt, b, W, H, pageNo, 'PDF', outItems.length + 1, '技术要求', '要求原文');
+      outItems.push(it);
+      pairTargets.push(it);
+      continue;
+    }
+
     while (true) {
       const nxt = rem.find(o => !o.used && Math.abs(o.vpBox[0] - b[0]) <= 18 && o.vpBox[1] - b[3] >= -4 && o.vpBox[1] - b[3] <= 18 && /测量|区域|点/.test(txt + o.text));
       if (!nxt) break;
@@ -1476,6 +1836,7 @@ export async function extract({ pdf, img, pages, progress }) {
           };
 
           const pageItems = [];
+          const varTableInfo = parseVariantTable(tokens, vec, W, H, n, pageItems);
           const revRegionBox = await parseRevisionTable(tokens, vec, canvas, W, H, n, ocrTextCrop, pageItems);
           progress('第 ' + n + ' / ' + pages + ' 页 · 识别图栏与形位公差', (n - 0.45) / pages);
           const tbRegionBox = await parseTitleBlock(tokens, vec, canvas, W, H, n, (box, masks) => ocrLinesCrop(box, masks, 11), pageItems);
@@ -1488,19 +1849,21 @@ export async function extract({ pdf, img, pages, progress }) {
           for (const it of pageItems) delete it._vp;
           const pageOcrItems = pageItems.filter(i => i.source === 'OCR').length;
           const strokesCovered = vec.strokes.filter(s => s.used).length;
+          const explicitSheetItem = pageItems.find(it => it.category === '基本信息' && it.label === '图幅' && /^A[0-4]$/i.test(String(it.value || '').trim()));
           // Detect section / detail view labels & local scales (§3.2) from both pageItems & raw tokens
           const viewsDetected = [];
           const seenViews = new Set();
           const viewSrc = [
-            ...pageItems.map(it => ({ text: String(it.value || '').trim(), box: it.box, id: it.id })),
-            ...tokens.map(t => ({ text: String(t.text || '').trim(), box: t.normBox, id: '' }))
+            ...pageItems.map(it => ({ text: String(it.value || '').trim(), label: String(it.label || ''), box: it.box, id: it.id })),
+            ...tokens.map(t => ({ text: String(t.text || '').trim(), label: '', box: t.normBox, id: '' }))
           ];
           for (const src of viewSrc) {
-            const vm = src.text.match(/^(?:(剖视图\s*)?([A-Z]-[A-Z])|SECTION\s+([A-Z]-[A-Z])|DETAIL\s+([A-Z])|局部放大\s*([A-Z])?|向视图\s*([A-Z])?)(?:\s+(\d+:\d+))?$/i);
+            const combinedView = /^(?:剖面视图|局部放大|向视图)/.test(src.label) ? `${src.label} ${src.text.replace(/^比例\s*/, '')}` : src.text;
+            const vm = combinedView.match(/^(?:(剖面?视图\s*)?([A-Z]-[A-Z])|SECTION\s+([A-Z]-[A-Z])|DETAIL\s+([A-Z])|局部放大\s*([A-Z])?|向视图\s*([A-Z])?)(?:\s+(\d+:\d+))?$/i);
             if (!vm || !src.box) continue;
             // Exclude revision table / title block area
             if (src.box[0] > 0.65 && (src.box[1] < 0.25 || src.box[1] > 0.68)) continue;
-            const vName = (vm[2] || vm[3] || vm[4] || vm[5] || vm[6] || src.text).toUpperCase();
+            const vName = (vm[2] || vm[3] || vm[4] || vm[5] || vm[6] || combinedView).toUpperCase();
             if (seenViews.has(vName)) continue;
             seenViews.add(vName);
             let localScale = vm[7] || null;
@@ -1512,7 +1875,7 @@ export async function extract({ pdf, img, pages, progress }) {
             }
             viewsDetected.push({
               name: vName,
-              kind: /DETAIL|局部放大/i.test(src.text) ? '局部放大视图' : (/向视图/.test(src.text) ? '向视图' : '剖视图'),
+              kind: /DETAIL|局部放大/i.test(combinedView) ? '局部放大视图' : (/向视图/.test(combinedView) ? '向视图' : '剖视图'),
               localScale,
               itemId: src.id || null,
               box: src.box
@@ -1521,14 +1884,19 @@ export async function extract({ pdf, img, pages, progress }) {
           preflightPages.push({
             page: n,
             mode: pageOcrItems > 0 ? 'CAD矢量+局部转曲混合PDF' : 'CAD原生矢量PDF',
-            inferredSheet: inferSheetSize(W, H),
+            inferredSheet: explicitSheetItem ? explicitSheetItem.value.trim().toUpperCase() : inferSheetSize(W, H),
             textTokens: tokens.length,
             vectorPrimitives: vec.hLines.length + vec.vLines.length + vec.rects.length + vec.circles.length + vec.strokes.length,
             ocrCalls: ocrCallCount,
             ocrItems: pageOcrItems,
             coverageComplete: !ocrError,
             viewsDetected,
-            regions: { titleBlock: tbRegionBox || null, revisionTable: revRegionBox || null },
+            variantsDetected: varTableInfo?.variants || [],
+            regions: {
+              titleBlock: tbRegionBox || null,
+              revisionTable: revRegionBox || null,
+              variantTable: varTableInfo?.box || null
+            },
             vectorStats: {
               ...tokenStats,
               dedupedTokens: tokens.length,

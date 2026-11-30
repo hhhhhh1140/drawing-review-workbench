@@ -1,9 +1,9 @@
-import {openPDF,renderPage,imageOf,extract} from './recognition.js?v=20261130b';
+import {openPDF,renderPage,imageOf,extract} from './recognition.js?v=20261130c';
 import {
   STANDARDS_INDEX, REVIEW_STATES, FUNCTIONAL_ROLES,
   buildEDM, runDesignReview, evaluateShaftHoleFit, runVersionDiffReview, exportReviewMarkdown,
   formatDimLimitDesc, computeCompletenessReport, fmtMm, fmtSignedMm
-} from './review-engine.js?v=20261130b';
+} from './review-engine.js?v=20261130c';
 
 const $=id=>document.getElementById(id);
 const patterns={
@@ -32,9 +32,9 @@ const icon=k=>'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentCol
 document.querySelectorAll('[data-icon]').forEach(el=>el.replaceWith(fragment(icon(el.dataset.icon))));
 function fragment(s){const t=document.createElement('template');t.innerHTML=s;return t.content;}
 
-const cats=['基本信息','尺寸与公差','技术要求','版本记录','其他标注'];
-const catIcons=['file','ruler','notes','history','tag'];
-const catColors=['#356844','#689f38','#2e7d8a','#c6842f','#75877a'];
+const cats=['基本信息','料号变体','尺寸与公差','技术要求','版本记录','其他标注'];
+const catIcons=['file','tag','ruler','notes','history','tag'];
+const catColors=['#356844','#5d54a4','#689f38','#2e7d8a','#c6842f','#75877a'];
 
 const SAMPLES={
   flange:{key:'6b6c28e529942e8c735645da36d74424a0db9b76846d86dc030f59a652f565c0',json:'sample/flange-housing.json',pdf:'sample/flange-housing.pdf'},
@@ -88,7 +88,7 @@ function syncPresetState(docKey){
 }
 
 function setBusy(flag,msg=''){
-  busy=flag;for(const id of ['recognize','upload','add','export','exportMd','samplePicker']){if($(id))$(id).disabled=flag;}
+  busy=flag;for(const id of ['recognize','upload','add','export','exportMd','exportKgJson','samplePicker']){if($(id))$(id).disabled=flag;}
   $('progress').hidden=!flag;$('list').inert=flag;$('editor').inert=flag;$('reviewList').inert=flag;
   if(flag){$('progressText').textContent=msg;$('progress').querySelector('progress').value=0;}
 }
@@ -115,7 +115,7 @@ document.querySelector('.reptabs').onclick=e=>{
   const b=e.target.closest('[data-reptab]');if(!b)return;
   const tab=b.dataset.reptab;
   document.querySelectorAll('[data-reptab]').forEach(x=>{x.classList.toggle('active',x===b);x.setAttribute('aria-selected',String(x===b));});
-  for(const t of ['report','completeness','edm','tools','rules'])$('tab-'+t).hidden=t!==tab;
+  for(const t of ['report','ontology','completeness','edm','tools','rules'])$('tab-'+t).hidden=t!==tab;
 };
 
 async function startDoc(file,docKey,record,initial=false){
@@ -262,12 +262,18 @@ function recomputeReviewAndEDM(){
   $('auditAlertCount').textContent=alerts;
   $('repDocLabel').textContent=data.name?`当前审核对象：${data.name}（提取 ${data.items.length} 项）`:'';
   $('exportMd').disabled=busy||!data.items.length;
+  if($('exportKgJson'))$('exportKgJson').disabled=busy||!data.items.length;
   if($('compTabBadge'))$('compTabBadge').textContent=data.items.length?`${currentCompleteness.overallExtractionPct}%`:'—';
+  if($('ontTabBadge')){
+    const sg=currentEDM?.L6_Ontology?.subgraph;
+    $('ontTabBadge').textContent=(data.items.length&&sg)?`${sg.edgeCount}关系`:'—';
+  }
 
   paintCoverageOverlay();
   renderReviewPane();
   renderPulseBar();
   renderDetailedReport();
+  renderOntologyPanel();
   renderCompletenessPanel();
   renderEDMPanel();
   populateFitSelectors();
@@ -571,6 +577,15 @@ function renderReviewPane(){
   }).join('');
 }
 
+function formatStdBadge(std){
+  if(!std)return '';
+  if(std.url)return `<a class="stdtag" href="${esc(std.url)}" target="_blank" rel="noopener">${esc(std.code)} · ${esc(std.title)} ↗</a>`;
+  if(std.sourceType==='enterprise_standard')return `<span class="stdtag ent">${esc(std.code)} · 企业设计规范</span>`;
+  if(std.sourceType==='historical_case')return `<span class="stdtag case">${esc(std.code)} · 历史失效与 ECN 库</span>`;
+  if(std.sourceType==='kg_national_standard')return `<span class="stdtag kgstd">${esc(std.code)} · 国家标准 (KG V2)</span>`;
+  return `<span class="stdtag demo">${esc(std.code)} · 模拟专业规则</span>`;
+}
+
 // Detailed Issue Report Right Below the Workspace (100% focused on current drawing!)
 function renderDetailedReport(){
   const banner=$('reportBanner'),body=$('reportDetailBody');
@@ -583,12 +598,32 @@ function renderDetailedReport(){
 
   const m=currentEDM.L2_Specifications.metadata;
   const c=currentReview.counts;
+  const ont=currentEDM.L6_Ontology;
   const gateMap={
     REJECT_NEEDS_FIX:['fail','🔴 存在必改阻断问题（FAIL），建议整改后再签审'],
     PENDING_ENGINEER_REVIEW:['warn','🟠 存在风险预警或待人工确认项，请逐项复核'],
     READY_FOR_SIGN_OFF:['pass','🟢 常规自动化规范检查已全部通过']
   };
   const [gCls,gTxt]=gateMap[currentReview.overallGate]||gateMap.PENDING_ENGINEER_REVIEW;
+
+  let ontStripHtml='';
+  if(ont){
+    const id=ont.identity||{};
+    const chips=[
+      `<span class="ontchip">本体类：<b>${esc(id.ontologyClass?.label_zh||'零件')} (${esc(id.ontologyClass?.id||'Part')})</b></span>`,
+      id.masterPart?`<span class="ontchip">对齐零件实体：<b>${esc(id.masterPart.label)}</b></span>`:'',
+      id.familyEntity?`<span class="ontchip">产品系列：<b>${esc(id.familyEntity.label)}${id.familyStatus==='CANDIDATE'?' (本体推断候选)':''}</b></span>`:'',
+      ont.bomPlacements?.length?`<span class="ontchip">总成 BOM：<b>${esc(ont.bomPlacements[0].occurrence.id)}</b></span>`:'',
+      id.materialMatch?`<span class="ontchip">受控材料：<b>${esc(id.materialMatch.entity.label)}</b></span>`:'',
+      ont.variants?.length?`<span class="ontchip">料号变体：<b>${ont.variants.length} 组 (${esc(ont.variants.map(v=>v.code).join('/'))})</b></span>`:'',
+      (ont.directCases?.length||ont.materialTaboos?.length)?`<span class="ontchip">历史失效护栏：<b>${ont.directCases.length+ont.materialTaboos.length} 项命中</b></span>`:'',
+      `<span class="ontchip">动态 V2 子图：<b>${ont.subgraph.nodeCount} 实体 · ${ont.subgraph.edgeCount} 关系</b></span>`
+    ].filter(Boolean).join('');
+    ontStripHtml=`<div class="ontstrip">
+      <div class="ontstrip-chips">${chips}</div>
+      <button class="ontjump" id="jumpOntologyBtn">查看本体多跳推理全景 →</button>
+    </div>`;
+  }
 
   banner.innerHTML=`
     <div class="repbanner-top">
@@ -598,13 +633,14 @@ function renderDetailedReport(){
           <span>零件名称：<b>${esc(m.partName||'未提取')}</b></span>
           <span>图号/编码：<b>${esc(m.drawingNo||m.partCode||'未提取')}</b></span>
           <span>材料：<b>${esc(m.material||'未提取')}</b></span>
-          <span>现行版本：<b>${esc(m.revision||'未提取')}</b></span>
+          <span>现行版本：<b>${esc(m.revision||'未提取')}${m.rev3D?` (3D: ${esc(m.rev3D)})`:''}</b></span>
           <span>零件语义域：<b>${esc(currentEDM.L5_Context.partFamilyLabel)}</b></span>
           <span>解析模式：<b>${esc(currentEDM.L1_Observation.primaryMode)}</b></span>
         </div>
       </div>
       <span class="gatebadge ${gCls}">${gTxt}</span>
     </div>
+    ${ontStripHtml}
     <div class="repkpis">
       <div class="repkpi k-fail"><small>必改不通过 (FAIL)</small><strong>${c.FAIL||0}</strong></div>
       <div class="repkpi k-warn"><small>风险与工艺预警 (WARNING)</small><strong>${c.WARNING||0}</strong></div>
@@ -612,12 +648,11 @@ function renderDetailedReport(){
       <div class="repkpi k-pass"><small>已通过项 (PASS)</small><strong>${c.PASS||0}</strong></div>
       <div class="repkpi"><small>规则自动覆盖率</small><strong>${currentReview.autoCoveragePct}%</strong></div>
     </div>`;
+  const jb=$('jumpOntologyBtn');if(jb)jb.onclick=()=>document.querySelector('[data-reptab="ontology"]')?.click();
 
   const renderIssueBox=(r,idx)=>{
     const stInfo=REVIEW_STATES[r.status]||REVIEW_STATES.UNKNOWN;
-    const stdTag=r.standard.url
-      ? `<a class="stdtag" href="${esc(r.standard.url)}" target="_blank" rel="noopener">${esc(r.standard.code)} · ${esc(r.standard.title)} ↗</a>`
-      : `<span class="stdtag demo">${esc(r.standard.code)} · 模拟专业规则</span>`;
+    const stdTag=formatStdBadge(r.standard);
 
     const evBtns=(r.evidenceItems?.length?r.evidenceItems:(r.box?[{id:r.evidenceId,label:r.evidenceLabel,box:r.box,page:r.page}]:[]))
       .filter(ev=>ev.box)
@@ -736,6 +771,202 @@ $('reportDetailBody').onchange=e=>{
   recomputeReviewAndEDM();persist();
   toast('已更新表面功能角色并自动重新判定审核结论');
 };
+
+// --- Tab 1.5: V2 Engineering Ontology Multi-Hop Intelligence & Subgraph ---
+function renderOntologyPanel(){
+  const el=$('ontologyPanel');if(!el)return;
+  if(!data.items.length||!currentEDM?.L6_Ontology){
+    el.innerHTML='<div class="blank">上传并解析 PDF 图纸后，这里会展示基于 <b>V2 工程本体知识图谱（6 大语义层 · 37 本体类 · 44 语义关系）</b> 的多跳装配链推理、料号变体展开、O形圈预拉伸核算、跨图配合定位、历史失效防呆与动态本体三元组。</div>';
+    return;
+  }
+  const ont=currentEDM.L6_Ontology,id=ont.identity||{},meta=currentEDM.L2_Specifications.metadata,sg=ont.subgraph;
+
+  // 1) Multi-Hop Ontology Chain (Project -> Family -> DRB -> Assembly -> BOM Slot -> Part -> MaterialGrade)
+  const chainSteps=[];
+  if(ont.project)chainSteps.push({cls:'Project',lbl:ont.project.label,cand:false});
+  if(id.familyEntity)chainSteps.push({rel:'hasProductFamily',cls:'ProductFamily',lbl:id.familyEntity.label,cand:id.familyStatus==='CANDIDATE'});
+  if(ont.enterpriseStd)chainSteps.push({rel:'governedByStandard',cls:'EnterpriseStandard',lbl:'QMS-MI164-01 (DRB)',cand:false});
+  if(ont.bomPlacements?.length){
+    chainSteps.push({rel:'assemblyForFamily',cls:'Assembly',lbl:ont.bomPlacements[0].assembly.label,cand:false});
+    chainSteps.push({rel:'hasPart',cls:'PartOccurrence',lbl:ont.bomPlacements.map(b=>b.occurrence.label).join(' / '),cand:ont.bomPlacements[0].status==='CANDIDATE'});
+  }
+  chainSteps.push({
+    rel:ont.bomPlacements?.length?'instanceOfPart':'isA',
+    cls:id.ontologyClass?.id||'Part',
+    lbl:id.masterPart?`${id.masterPart.label} (${id.masterPart.id})`:`${meta.partName||data.name} (动态实体)`,
+    cand:!id.masterPart
+  });
+  chainSteps.push({rel:'describes',cls:'DrawingRevision',lbl:`${meta.drawingNo||meta.partCode||'当前图'} · Rev ${meta.revision||'1.0'}`,cand:false});
+  if(meta.material){
+    chainSteps.push({
+      rel:'specifiesGrade',
+      cls:'MaterialGrade',
+      lbl:id.materialMatch?`${id.materialMatch.entity.label}`:meta.material,
+      cand:!id.materialMatch
+    });
+  }
+  const chainHtml=chainSteps.map((st,idx)=>
+    (idx>0?`<span class="ontarrow"><small>${esc(st.rel||'')}</small>→</span>`:'')+
+    `<div class="ontnode ${st.cand?'cand':''}"><small>${esc(st.cls)}${st.cand?' · 候选':''}</small><b>${esc(st.lbl)}</b></div>`
+  ).join('');
+
+  // 2) Parametric Variants Table
+  let variantHtml='';
+  if(ont.variants?.length){
+    const vRows=ont.variants.map(v=>{
+      const dimPills=v.resolvedDims.map(rd=>`<span class="predpill" style="margin:2px 4px 2px 0;display:inline-block">${esc(rd.param)}=${esc(rd.rawVal)} · ${esc(rd.tolDesc)}</span>`).join('')||'继承主视图公共公差';
+      return `<tr ${v.item?.id?`data-ont-item="${esc(v.item.id)}"`:''} title="点击在原图左上变体表定位该行">
+        <td><code><b>${esc(v.code)}</b></code></td>
+        <td>${esc(v.supplierCode||'—')}</td>
+        <td>${esc(v.style||'标准构型')}</td>
+        <td>${v.legacyCode?`<span class="stpill WARNING">Rev ${esc(v.legacyRev)}: ${esc(v.legacyCode)} → ${esc(v.code)}</span>`:'<span class="stpill PASS">现行受控</span>'}</td>
+        <td>${dimPills}</td>
+      </tr>`;
+    }).join('');
+    variantHtml=`<article class="ontcard">
+      <h3><span>一图多料号变体与视图参数化公差展开 (<code>hasVariant</code>)</span><small>共识别 ${ont.variants.length} 组受控料号变体 · 点击行可定位原图变体表</small></h3>
+      <div class="featlist" style="max-height:240px"><table class="feattable">
+        <thead><tr><th>料号变体 (CODE)</th><th>供应商代码</th><th>式样 / 叠厚规格</th><th>历史版次切换溯源</th><th>关联视图参数公差与极限值展开</th></tr></thead>
+        <tbody>${vRows}</tbody>
+      </table></div>
+    </article>`;
+  }
+
+  // 3) O-Ring Pre-Stretch & Mating Journal Window Card
+  let oringHtml='';
+  if(ont.oRingAnalysis){
+    const oa=ont.oRingAnalysis;
+    oringHtml=`<div class="oringbox">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <b style="color:#1b3822;font-size:14px">⚙️ O形圈预拉伸率与对偶轴颈窗口参数化核算（企标 DRB §5.7.4）</b>
+        <span class="stdtag ent">${esc(oa.tierLabel)}</span>
+      </div>
+      <div class="oringkpis">
+        <div class="oringkpi"><small>截面线径 d2</small><b>${esc(oa.wireRaw)}</b></div>
+        <div class="oringkpi"><small>自由内径 / 跨距 d1</small><b>${esc(oa.innerRaw)}${!oa.innerHasDiaSymbol?' (未印⌀)':''}</b></div>
+        <div class="oringkpi"><small>企标允许预拉伸率</small><b>0% ~ ${oa.allowedStretchPct?.[1]??'—'}%</b></div>
+        <div class="oringkpi"><small>反推对偶轴颈外径窗口</small><b>${oa.recommendedJournalWindowMm?`[${oa.recommendedJournalWindowMm[0]} ~ ${oa.recommendedJournalWindowMm[1]}] mm`:'待定'}</b></div>
+      </div>
+      ${oa.matingEstimate?`<div style="font-size:12.5px;color:#1e3f27;background:#fff;padding:8px 11px;border-radius:6px;border:1px solid #d5e6d8">🔗 <b>跨图对偶件名义直径耦合验算：</b>${esc(oa.matingEstimate.summary)}</div>`:''}
+    </div>`;
+  }
+
+  // 4) DRB Material Specs + Linked Standard Clauses
+  const clauseHtml=(ont.linkedClauses||[]).length
+    ? ont.linkedClauses.map(c=>`<div class="diffitem"><div><span class="predpill">${esc(c.clause.label)}</span> <b style="margin-left:6px">${esc(c.parentDoc)}</b></div><small style="color:#46584b">${esc(c.summary)}（触发原因：${esc(c.reason)}）</small></div>`).join('')
+    : '<div style="font-size:13px;color:#5c6c60">当前图纸为通用机械件，未命中精成摇窗电机专属 DRB 条款，已按通用 GPS 国标规则审图。</div>';
+
+  // 5) Mating Interfaces & Missing Evidence Radar
+  const mateHtml=(ont.matingInterfaces||[]).length
+    ? ont.matingInterfaces.map(mi=>`<div class="gapitem" style="border-left-color:#2e7d41">
+        <b><span>🔗 本图「${esc(mi.localFeature.label)}」 ↔ 对偶「${esc(mi.partnerOwnerPart)} · ${esc(mi.partnerEntity?.label||'')}」</span><span class="stpill ${mi.validationStatus==='CONFIRMED'?'PASS':'UNKNOWN'}">${esc(mi.validationStatus)}</span></b>
+        <small>功能角色 (${esc(mi.roles.join(' / ')||'配合面')}) · ${esc(mi.note)}</small>
+      </div>`).join('')
+    : '<div style="font-size:12.5px;color:#5c6c60">本体库中暂无预置对偶件拓扑，可在「跨图配合 / 版本对比」直接上传配合件 PDF 校核。</div>';
+
+  const gapHtml=(ont.blockedMissingEvidence||[]).length
+    ? ont.blockedMissingEvidence.map(g=>`<div class="gapitem">
+        <b><span>🚧 ${esc(g.type)}：${esc(g.target)}</span></b>
+        <small>阻断原因：${esc(g.reason)}<br>补齐动作：<b>${esc(g.action)}</b></small>
+      </div>`).join('')
+    : '<div style="font-size:12.5px;color:#2b6333">当前单图无额外本体跨图缺证阻断项。</div>';
+
+  // 6) Historical Cases, Taboos & Family Risk Radar
+  const caseCards=[];
+  for(const tb of (ont.materialTaboos||[])){
+    caseCards.push(`<div class="casecard taboo">
+      <div class="casecard-top"><b>🚫 材料禁忌护栏：${esc(tb.partLabel)} 严禁使用 ${esc(tb.prohibitedGrade.label)}</b><span class="stdtag case">${esc(tb.ruleId||'JC-R-GREASE-RUBBER')}</span></div>
+      <small>${esc(tb.note)} · 当前图纸状态：<b>${tb.triggeredOnCurrentDrawing?'🔴 命中禁用材料！':'🟢 当前材质安全合规'}</b></small>
+    </div>`);
+  }
+  for(const dc of (ont.directCases||[])){
+    const ecnStr=dc.ecns.map(e=>`${e.code}${e.state?`(${e.state})`:''}`).join('、')||'待核';
+    caseCards.push(`<div class="casecard">
+      <div class="casecard-top"><b>⚠️ [${esc(dc.id)}] ${esc(dc.label)}</b><span class="stdtag case">ECN: ${esc(ecnStr)}</span></div>
+      <small><b>关联路径：</b>${esc(dc.relationReason)} ｜ <b>失效模式：</b>${esc(dc.failureModes.join(' / '))}<br><b>根本原因：</b>${esc(dc.causes.join('；'))}<br><b>经验护栏：</b>${esc(dc.lesson)}</small>
+    </div>`);
+  }
+  for(const fc of (ont.familyCases||[]).slice(0,4)){
+    const ecnStr=fc.ecns.map(e=>e.code).join('、')||'经验库';
+    caseCards.push(`<div class="casecard radar">
+      <div class="casecard-top"><b>📡 同系列风险雷达：[${esc(fc.id)}] ${esc(fc.label)}</b><span class="rulecode">${esc(ecnStr)}</span></div>
+      <small>${esc(fc.lesson||fc.symptom)}</small>
+    </div>`);
+  }
+
+  // 7) Matched Cleaned Domain Concepts
+  const termHtml=(ont.matchedTerms||[]).length
+    ? `<div class="termgrid">${ont.matchedTerms.slice(0,10).map(t=>`<div class="termcard"><b><span>${esc(t.label)}</span><span class="rulecode">→ ${esc(t.mappedClassId)}</span></b><small>${esc(t.definition)}<br><span style="color:#3c6845">标准溯源：${esc(t.sourceClause)}</span></small></div>`).join('')}</div>`
+    : '<div style="font-size:12.5px;color:#5c6c60">当前图面未额外命中受控专业术语词条。</div>';
+
+  // 8) Dynamic Extracted V2 Ontology Subgraph Triples Table
+  const nodeMap=new Map(sg.nodes.map(n=>[n.id,n]));
+  const tripleRows=sg.edges.map(e=>{
+    const sNode=nodeMap.get(e.subject_id),oNode=nodeMap.get(e.object_id);
+    const stCls=e.validation_status==='CONFIRMED'?'PASS':(e.validation_status==='DERIVED'?'APPROVED_EXCEPTION':'UNKNOWN');
+    return `<tr>
+      <td><b>${esc(sNode?.label||e.subject_id)}</b><div style="font-size:11px;color:#627266"><code>${esc(sNode?.class_id||'Entity')}</code></div></td>
+      <td><span class="predpill">${esc(e.predicate_zh)} (<code>${esc(e.predicate_id)}</code>)</span></td>
+      <td><b>${esc(oNode?.label||e.object_id)}</b><div style="font-size:11px;color:#627266"><code>${esc(oNode?.class_id||'Entity')}</code></div></td>
+      <td><span class="stpill ${stCls}">${esc(e.validation_status)}</span></td>
+      <td style="color:#55665a;font-size:12px">${esc(e.note||e.origin)}</td>
+    </tr>`;
+  }).join('');
+
+  el.innerHTML=`
+    <article class="ontcard">
+      <h3>
+        <span>1. 本体身份对齐与多跳总成装配关系链 (<code>Project → Family → BOM → Part → Grade</code>)</span>
+        <small>对齐置信度：<b>${esc(id.matchConfidence)}</b>${id.familyReason?` · ${esc(id.familyReason)}`:''}</small>
+      </h3>
+      <div class="ontchain">${chainHtml}</div>
+      ${ont.siblingParts?.length?`<div style="font-size:12px;color:#526457"><b>同总成 BOM 邻接零件上下文 (${esc(id.familyEntity?.label||'')})：</b>${ont.siblingParts.map(sp=>`${esc(sp.bomRole)} [${esc(sp.mandatedGrade)}]`).join(' ｜ ')}</div>`:''}
+    </article>
+
+    ${variantHtml}
+
+    <div class="ontgrid">
+      <article class="ontcard">
+        <h3><span>2. 企业设计规范 (DRB) 对标与参数化工程核算</span><small>挂载 ${ont.linkedClauses?.length||0} 条标准条款</small></h3>
+        ${oringHtml}
+        <div style="display:flex;flex-direction:column;gap:8px">${clauseHtml}</div>
+      </article>
+
+      <article class="ontcard">
+        <h3><span>3. 跨图配合关系 (<code>matesWith</code>) 与缺证阻断雷达</span><small>防止缺证误判 PASS</small></h3>
+        <div style="display:flex;flex-direction:column;gap:8px">${mateHtml}</div>
+        <h4 style="margin:6px 0 0;font-size:13.5px;color:#1d334a">缺失外部证据阻断清单 (${ont.blockedMissingEvidence?.length||0} 项)</h4>
+        <div style="display:flex;flex-direction:column;gap:8px">${gapHtml}</div>
+      </article>
+    </div>
+
+    <div class="ontgrid">
+      <article class="ontcard">
+        <h3><span>4. 历史失效经验库 · 材料禁忌与 ECN 闭环预警</span><small>直接关联 ${ont.directCases?.length||0} 案 · 系列雷达 ${ont.familyCases?.length||0} 案</small></h3>
+        <div class="extlist" style="max-height:380px">${caseCards.join('')||'<div style="font-size:12.5px;color:#5c6c60">当前零件无历史失效案例告警。</div>'}</div>
+      </article>
+
+      <article class="ontcard">
+        <h3><span>5. 图面命中标准化领域术语释义 (<code>Concept</code> · 70 词表)</span><small>命中 ${ont.matchedTerms?.length||0} 项受控术语</small></h3>
+        <div class="extlist" style="max-height:380px">${termHtml}</div>
+      </article>
+    </div>
+
+    <article class="ontcard">
+      <h3>
+        <span>6. 当前图纸动态实例化的 V2 本体增量图谱三元组 (<code>${sg.nodeCount} 实体 · ${sg.edgeCount} 语义关系</code>)</span>
+        <small>严格遵循 <code>ontology_v2.schema.json</code> 域/值域约束 · 可点击右上角「导出 V2 本体子图 (.json)」直接入库</small>
+      </h3>
+      <div class="featlist" style="max-height:360px"><table class="feattable">
+        <thead><tr><th>头实体 (Subject)</th><th>本体关系谓词 (Predicate)</th><th>尾实体 (Object)</th><th>验证状态</th><th>推导/溯源说明</th></tr></thead>
+        <tbody>${tripleRows}</tbody>
+      </table></div>
+    </article>`;
+}
+$('ontologyPanel')?.addEventListener('click',e=>{
+  const tr=e.target.closest('[data-ont-item]');
+  if(tr&&tr.dataset.ontItem){selectItem(tr.dataset.ontItem,true);$('viewport')?.scrollIntoView({behavior:'smooth',block:'center'});}
+});
 
 // --- Tab 2: EDM Panel for Current Drawing ---
 function renderEDMPanel(){
@@ -919,14 +1150,22 @@ function renderRuleCatalog(){
     ['R-FUNC-01','功能设计','DEMO-SPEC-001','功能角色驱动规则：未确认角色时输出 UNKNOWN；确认为轴承安装面后执行 Ra ≤ 0.8 μm'],
     ['R-MAT-01/02','材料与风险','GB/T 39568-2020','核查去毛刺/未注圆角、电机轴热处理硬度区间及壳体防腐/RoHS 环保条款'],
     ['R-INSP-01','制造与检验','GB/T 1958-2017','FAI 检验气泡号【1~N】连号完整性、断号跳号与孤立气泡检查'],
-    ['R-FIT-01','功能设计','DEMO-SPEC-001','跨图轴—孔极限间隙/过盈微米级工程计算与跨版本失配干涉检出']
+    ['R-FIT-01','功能设计','DEMO-SPEC-001','跨图轴—孔极限间隙/过盈微米级工程计算与跨版本失配干涉检出'],
+    ['JC-R-SEAL-NBR','本体材料与企标','QMS-MI164-01 (DRB §5.7.2.2)','V2 本体图模式规则：(belongsToFamily ∈ {578, V28} ∧ isA SealingRing) → 受控牌号须为 NBR'],
+    ['JC-R-GREASE-RUBBER','历史失效防呆','JC-CASE-11 / ECN-260702002','V2 本体禁忌边 prohibitsMaterial：油脂接触橡胶件严禁使用 EPDM，防止体积溶胀卡死'],
+    ['JC-R-GEARBOX-MATERIAL','本体语义消歧','QMS-MI164-01 (DRB §5.1.3.1)','精准区分塑料齿轮盒 (PBT+GF30%) 与冲压金属大壳 (BDJ3+ZM)，消除传统关键词假阳性报错'],
+    ['JC-R-GEARBOX-CENTER','特殊特性与啮合','QMS-MI164-01 (DRB §5.1.5.3)','塑料齿轮盒蜗轮蜗杆 ▲轴间中心距 33.6±0.05 mm 关键特殊特性核验'],
+    ['JC-R-SEAL-FIT','跨图配合与尺寸链','QMS-MI164-01 (DRB §5.7.4 / §5.2.14.2)','O形圈分档预拉伸率核算（4.87~13.2mm ≤8%；14~38.7mm ≤6%）与反推对偶轴颈窗口'],
+    ['JC-R-DYNAMIC-SEAL-RA','历史失效防呆','JC-CASE-07 / ECN231030004','跨图 matesWith 风险传导：中O环对偶斜齿轮 Ø27 动态密封面粗糙度 Ra 0.3~2.5 μm 闭环'],
+    ['JC-R-HOUSING-LEAK','标准与试验闭环','DW303101 注记5','一图多料号变体 (303101A/303102A) 自动继承专用治具浸水气密检验要求并核查实测记录'],
+    ['JC-R-IP','标准与试验闭环','GB/T 4208-2017','本体边界护栏：严格区分单件大壳水检工序要求与整机装配态 GB/T 4208 IP 型式试验'],
+    ['JC-R-SUBSTANCES','环保与禁用物质','GB/T 30512-2014','本体材料拆分：金属基材 + 表面锌铝镁镀层（≥7μm）逐层均质材料六类禁用物质合规核查']
   ];
   el.innerHTML=`<table class="catatable">
-    <thead><tr><th>规则ID</th><th>评审维度</th><th>规范依据（点击打开官方入口）</th><th>审核逻辑说明</th></tr></thead>
+    <thead><tr><th>规则ID</th><th>评审维度</th><th>规范 / 图谱溯源依据</th><th>审核逻辑说明</th></tr></thead>
     <tbody>${rows.map(([id,dim,code,desc])=>{
-      const s=STANDARDS_INDEX[code];
-      const link=s?.url?`<a class="stdtag" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(code)} ↗</a>`:`<span class="stdtag demo">${esc(code)} (模拟)</span>`;
-      return `<tr><td><span class="rulecode">${esc(id)}</span></td><td>${esc(dim)}</td><td>${link}</td><td>${esc(desc)}</td></tr>`;
+      const s=STANDARDS_INDEX[code]||{code,title:code,sourceType:'demo_threshold'};
+      return `<tr><td><span class="rulecode">${esc(id)}</span></td><td>${esc(dim)}</td><td>${formatStdBadge(s)}</td><td>${esc(desc)}</td></tr>`;
     }).join('')}</tbody>
   </table>`;
 }
@@ -1032,7 +1271,7 @@ viewport.onpointerup=e=>{if(!drag||drag.pointer!==e.pointerId)return;
 viewport.onpointercancel=()=>{drag=null;viewport.classList.remove('dragging');paintMarks();};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(boxing)cancelBox();else if(document.querySelector('.viewer.enlarged'))$('expand').click();else if(selected)closeEditor();}});
 
-$('add').onclick=async()=>{if(!key||busy)return;switchRightMode('extract');const item={id:'manual-'+crypto.randomUUID(),category:cats[4],label:'手工补录',value:'',page,box:null,review:true,edited:true,source:'手工'};
+$('add').onclick=async()=>{if(!key||busy)return;switchRightMode('extract');const item={id:'manual-'+crypto.randomUUID(),category:'其他标注',label:'手工补录',value:'',page,box:null,review:true,edited:true,source:'手工'};
   data.items.push(item);filter='all';$('search').value='';await selectItem(item.id,false);$('boxpick').click();persist();};
 
 // Unified Extraction + Automated Engineering Review Pipeline
@@ -1092,6 +1331,34 @@ $('file').onchange=e=>upload(e.target.files[0]);
 for(const event of ['dragover','drop'])document.addEventListener(event,e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();if(event==='drop')upload(e.dataTransfer.files[0]);}});
 $('recognize').onclick=()=>runExtractAndAudit(true);
 
+$('exportKgJson').onclick=()=>{
+  if(!currentEDM?.L6_Ontology)return;
+  const ont=currentEDM.L6_Ontology,m=currentEDM.L2_Specifications.metadata;
+  const kgOut={
+    schema_version:'ontology_v2.0',
+    source_drawing:data.name,
+    extracted_at:new Date().toISOString(),
+    drawing_metadata:{partName:m.partName,drawingNo:m.drawingNo||m.partCode,material:m.material,rev2D:m.revision,rev3D:m.rev3D,sheetSize:m.sheetSize,scale:m.scale},
+    ontology_alignment:{
+      ontology_class:ont.identity.ontologyClass?.id||'Part',
+      master_part_id:ont.identity.masterPart?.id||null,
+      product_family_id:ont.identity.familyEntity?.id||null,
+      family_status:ont.identity.familyStatus,
+      controlled_material_id:ont.identity.materialMatch?.entity?.id||null,
+      bom_occurrences:ont.bomPlacements.map(b=>b.occurrence.id)
+    },
+    parametric_variants:ont.variants.map(v=>({code:v.code,supplierCode:v.supplierCode,style:v.style,legacyCode:v.legacyCode,resolvedDims:v.resolvedDims.map(({calloutItem,...rest})=>rest)})),
+    oring_parametric_analysis:ont.oRingAnalysis,
+    cross_drawing_mating_interfaces:ont.matingInterfaces.map(mi=>({localFeature:mi.localFeature.id,roles:mi.roles,partnerEntity:mi.partnerEntity?.id,partnerOwnerPart:mi.partnerOwnerPart,status:mi.validationStatus,note:mi.note})),
+    historical_failure_alerts:ont.directCases,
+    blocked_missing_evidence:ont.blockedMissingEvidence,
+    matched_domain_terms:ont.matchedTerms,
+    subgraph:ont.subgraph
+  };
+  const url=URL.createObjectURL(new Blob([JSON.stringify(kgOut,null,2)],{type:'application/json;charset=utf-8'}));
+  const a=document.createElement('a');a.href=url;a.download=data.name.replace(/\.[^.]+$/,'')+'-V2本体子图.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 $('exportMd').onclick=()=>{
   if(!currentEDM||!currentReview)return;
   const md=exportReviewMarkdown(currentEDM,currentReview,currentCompleteness);
@@ -1101,9 +1368,25 @@ $('exportMd').onclick=()=>{
 };
 $('export').onclick=()=>{
   const autoItems=data.items.filter(i=>i.source!=='手工'),manualCount=data.items.length-autoItems.length,zeroEdit=autoItems.filter(i=>!i.review&&!i.modified).length,modConfirmed=autoItems.filter(i=>!i.review&&i.modified).length,initAuto=autoItems.length+removed.size;
+  const ont=currentEDM?.L6_Ontology||null;
   const payload={
     图纸:data.name,页数:data.pages.length,
     校核统计:{初始自动识别数:initAuto,直接确认数:zeroEdit,修改后确认数:modConfirmed,删除误检数:removed.size,手工补录数:manualCount,待复核数:data.items.filter(i=>i.review).length},
+    本体图谱增强_V2:ont?{
+      本体类:ont.identity.ontologyClass?.id,
+      对齐主零件:ont.identity.masterPart?.label||null,
+      产品系列:ont.identity.familyEntity?.label||null,
+      系列状态:ont.identity.familyStatus,
+      受控材料:ont.identity.materialMatch?.entity?.label||null,
+      总成BOM槽位:ont.bomPlacements.map(b=>b.occurrence.id),
+      一图多料号变体:ont.variants.map(v=>({code:v.code,supplierCode:v.supplierCode,style:v.style,legacyCode:v.legacyCode,resolvedDims:v.resolvedDims.map(({calloutItem,...rest})=>rest)})),
+      O形圈预拉伸核算:ont.oRingAnalysis,
+      跨图配合接口:ont.matingInterfaces.map(mi=>({local:mi.localFeature.label,partner:mi.partnerOwnerPart+' · '+(mi.partnerEntity?.label||''),status:mi.validationStatus,note:mi.note})),
+      历史失效告警:ont.directCases,
+      缺证阻断项:ont.blockedMissingEvidence,
+      命中专业术语:ont.matchedTerms,
+      动态V2本体子图:ont.subgraph
+    }:null,
     信息提取完整度:currentCompleteness?{
       单图完整度:currentCompleteness.overallExtractionPct+'%',
       覆盖证据断言:currentCompleteness.coverageAssertions,
