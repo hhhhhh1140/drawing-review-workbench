@@ -280,16 +280,18 @@ async function extractVectors(page, vp) {
   return { hLines, vLines, slants, rects, parallelograms, circles, dashes, strokes, triangles };
 }
 
-async function extractTokens(page, vp, vec) {
+async function extractTokens(page, vp, vec, statsOut = null) {
   const { triangles, vLines } = vec;
   const content = await page.getTextContent();
   const W = vp.width, H = vp.height;
   const rawTokens = [];
+  let rawNonEmpty = 0, borderFiltered = 0, triangleFiltered = 0, duplicateFiltered = 0;
   for (const t of content.items) {
     const raw = t.str;
     if (!raw || !raw.trim()) continue;
     const text = tidyText(raw);
     if (!text) continue;
+    rawNonEmpty++;
     const m = pdfjs.Util.transform(vp.transform, t.transform);
     const theta = Math.atan2(m[1], m[0]), ux = Math.cos(theta), uy = Math.sin(theta);
     const fh = Math.hypot(m[2], m[3]) || t.height || 8;
@@ -300,16 +302,19 @@ async function extractTokens(page, vp, vec) {
     const vpBox = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     const cx = (vpBox[0] + vpBox[2]) / 2, cy = (vpBox[1] + vpBox[3]) / 2;
 
-    if ((cx < 0.034 * W || cx > 0.966 * W || cy < 0.045 * H || cy > 0.955 * H) && /^(?:\d{1,2}|[A-Z])$/.test(text)) continue;
-    if (/^[1-9A-Z]$/.test(text) && triangles.some(tr => cx >= tr[0] && cx <= tr[2] && cy >= tr[1] && cy <= tr[3])) continue;
+    if ((cx < 0.034 * W || cx > 0.966 * W || cy < 0.045 * H || cy > 0.955 * H) && /^(?:\d{1,2}|[A-Z])$/.test(text)) { borderFiltered++; continue; }
+    if (/^[1-9A-Z]$/.test(text) && triangles.some(tr => cx >= tr[0] && cx <= tr[2] && cy >= tr[1] && cy <= tr[3])) { triangleFiltered++; continue; }
 
     const normB = normBox(vpBox[0], vpBox[1], vpBox[2], vpBox[3], W, H);
-    if (rawTokens.some(o => sameRegion(o.normBox, normB, 0.55) && cleanKey(o.text) === cleanKey(text))) continue;
+    if (rawTokens.some(o => sameRegion(o.normBox, normB, 0.55) && cleanKey(o.text) === cleanKey(text))) { duplicateFiltered++; continue; }
 
     rawTokens.push({
       raw, text, vpBox, normBox: normB, cx, cy,
       bx: m[4], by: m[5], theta, ux, uy, nx: -uy, ny: ux, fh, fw, used: false
     });
+  }
+  if (statsOut) {
+    Object.assign(statsOut, { rawTextItems: rawNonEmpty, borderFiltered, triangleFiltered, duplicateFiltered });
   }
 
   // Merge adjacent horizontal font-fallback runs on the exact same baseline (e.g. CoreText splitting "52.0" + "±" + "0.1" or Kangxi radicals)
@@ -420,10 +425,12 @@ async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, 
 
   // Iterate data rows below hdrBotLine (stop when row height jumps > 95pt, i.e., end of revision table)
   const rowYs = tableHLines.filter(y => y >= hdrBotLine - 1);
+  let lastRowY = hdrBotLine;
   for (let r = 0; r + 1 < rowYs.length; r++) {
     const ry0 = rowYs[r], ry1 = rowYs[r + 1];
     if (ry1 - ry0 > 95) break;
     if (ry1 - ry0 < 8) continue;
+    lastRowY = ry1;
     const rToks = tokens.filter(t => !t.used && t.cx >= tx0 && t.cx <= tx1 && t.cy >= ry0 && t.cy <= ry1);
     for (const t of rToks) t.used = true;
 
@@ -453,6 +460,7 @@ async function parseRevisionTable(tokens, vec, canvas, W, H, pageNo, ocrRunner, 
     if (!val) continue;
     outItems.push(makeItem(val, [tx0 + 2, ry0 + 1, tx1 - 2, ry1 - 1], W, H, pageNo, 'PDF', outItems.length + 1, '版本记录', '版本 ' + ver));
   }
+  return normBox(tx0, ty0, tx1, Math.min(ty1, lastRowY), W, H);
 }
 
 async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner, outItems) {
@@ -729,6 +737,7 @@ async function parseTitleBlock(tokens, vec, canvas, W, H, pageNo, ocrLinesRunner
 
   for (const t of tbToks) t.used = true;
   markStrokesInBox(vec.strokes, [tbX0 - 2, tbY0 - 2, tbX1 + 2, tbY1 + 2]);
+  return normBox(tbX0, tbY0, tbX1, tbY1, W, H);
 }
 
 function decodeGDTSymbol(compBox, vec) {
@@ -1386,7 +1395,8 @@ export async function extract({ pdf, img, pages, progress }) {
       if (page) {
         const W = vp.width, H = vp.height;
         const vec = await extractVectors(page, vp);
-        const tokens = await extractTokens(page, vp, vec);
+        const tokenStats = {};
+        const tokens = await extractTokens(page, vp, vec, tokenStats);
 
         if (tokens.length > 0) {
           progress('第 ' + n + ' / ' + pages + ' 页 · 解析图纸结构与公差', (n - 0.65) / pages);
@@ -1439,9 +1449,9 @@ export async function extract({ pdf, img, pages, progress }) {
           };
 
           const pageItems = [];
-          await parseRevisionTable(tokens, vec, canvas, W, H, n, ocrTextCrop, pageItems);
+          const revRegionBox = await parseRevisionTable(tokens, vec, canvas, W, H, n, ocrTextCrop, pageItems);
           progress('第 ' + n + ' / ' + pages + ' 页 · 识别图栏与形位公差', (n - 0.45) / pages);
-          await parseTitleBlock(tokens, vec, canvas, W, H, n, (box, masks) => ocrLinesCrop(box, masks, 11), pageItems);
+          const tbRegionBox = await parseTitleBlock(tokens, vec, canvas, W, H, n, (box, masks) => ocrLinesCrop(box, masks, 11), pageItems);
           const gdtRaw = await parseGDTFrames(tokens, vec, canvas, W, H, n, ocrDigitsCrop);
           const { balloons, pairTargets } = await parseMainDrawing(tokens, vec, canvas, W, H, n, ocrDigitsCrop, gdtRaw, pageItems);
           progress('第 ' + n + ' / ' + pages + ' 页 · 识别技术要求区域', (n - 0.2) / pages);
@@ -1450,6 +1460,7 @@ export async function extract({ pdf, img, pages, progress }) {
 
           for (const it of pageItems) delete it._vp;
           const pageOcrItems = pageItems.filter(i => i.source === 'OCR').length;
+          const strokesCovered = vec.strokes.filter(s => s.used).length;
           preflightPages.push({
             page: n,
             mode: pageOcrItems > 0 ? 'CAD矢量+局部转曲混合PDF' : 'CAD原生矢量PDF',
@@ -1457,7 +1468,21 @@ export async function extract({ pdf, img, pages, progress }) {
             textTokens: tokens.length,
             vectorPrimitives: vec.hLines.length + vec.vLines.length + vec.rects.length + vec.circles.length + vec.strokes.length,
             ocrCalls: ocrCallCount,
-            coverageComplete: !ocrError
+            coverageComplete: !ocrError,
+            regions: { titleBlock: tbRegionBox || null, revisionTable: revRegionBox || null },
+            vectorStats: {
+              ...tokenStats,
+              dedupedTokens: tokens.length,
+              hLines: vec.hLines.length,
+              vLines: vec.vLines.length,
+              rects: vec.rects.length,
+              circles: vec.circles.length,
+              slants: vec.slants.length,
+              trianglesDetected: vec.triangles.length,
+              strokesTotal: vec.strokes.length,
+              strokesCovered,
+              ocrCalls: ocrCallCount
+            }
           });
           results.push(...pageItems);
           canvas.width = canvas.height = 0;

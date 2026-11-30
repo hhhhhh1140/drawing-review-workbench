@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#182425"><title>图析 · CAD 图纸智能审图工作台</title><meta name="description" content="纯浏览器端上传 CAD 工程图 PDF，自动解析矢量尺寸、形位公差、图栏与技术要求，并在下方生成详细审核问题报告与原图定位。"><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css?v=20261126b"></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#182425"><title>图析 · CAD 图纸智能审图工作台</title><meta name="description" content="纯浏览器端上传 CAD 工程图 PDF，自动解析矢量尺寸、形位公差、图栏与技术要求，并在下方生成详细审核问题报告与原图定位。"><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css?v=20261130a"></head>
 <body>
 <header class="top">
   <div class="brand"><img src="mark.svg" width="32" height="32" alt=""><strong>图析</strong></div>
@@ -42,13 +42,16 @@
       </div>
       <div class="canvaswrap">
         <div class="viewtag"><span class="live"></span><span id="viewModeLabel">图纸预览与问题定位</span></div>
-        <div id="viewport" tabindex="0" aria-label="图纸预览，可缩放并拖动"><div id="sheet"><img id="paper" alt="工程图纸原图" draggable="false"><div id="overlay"></div></div></div>
+        <div id="viewport" tabindex="0" aria-label="图纸预览，可缩放并拖动"><div id="sheet"><img id="paper" alt="工程图纸原图" draggable="false"><div id="covOverlay" aria-hidden="true"></div><div id="overlay"></div></div></div>
         <div id="drawhint" hidden>在图纸上拖动，框选标注位置 <button id="cancelBox">取消</button></div>
         <div class="tools"><button id="less" aria-label="缩小" title="缩小"><i data-icon="minus"></i></button><span id="zoom">100%</span><button id="more" aria-label="放大" title="放大"><i data-icon="plus"></i></button><em></em><button id="fit" aria-label="适应窗口" title="适应窗口"><i data-icon="fit"></i></button></div>
       </div>
       <div class="viewfoot">
         <div class="pagination"><button id="prev" title="上一页" aria-label="上一页">‹</button><span id="pageno">1 / 1</span><button id="next" title="下一页" aria-label="下一页">›</button></div>
-        <button id="marks" class="toggle" role="switch" aria-checked="true"><span class="switch"></span>显示原图标注框</button>
+        <div class="viewtoggles">
+          <button id="covToggle" class="toggle" role="switch" aria-checked="true" title="在原图上显示识别区域覆盖框与公差-基准关系连线"><span class="switch"></span>区域覆盖与关系线</button>
+          <button id="marks" class="toggle" role="switch" aria-checked="true"><span class="switch"></span>显示标注框</button>
+        </div>
       </div>
     </section>
 
@@ -92,7 +95,8 @@
     <div class="rephead">
       <div class="reptabs" role="tablist" aria-label="报告视图切换">
         <button class="reptab active" data-reptab="report" role="tab" aria-selected="true">详细审核问题报告</button>
-        <button class="reptab" data-reptab="edm" role="tab" aria-selected="false">图纸参数解析明细 (EDM)</button>
+        <button class="reptab" data-reptab="completeness" role="tab" aria-selected="false">信息提取完整度全景 <span id="compTabBadge" class="tabpill">—</span></button>
+        <button class="reptab" data-reptab="edm" role="tab" aria-selected="false">参数与公差明细 (EDM)</button>
         <button class="reptab" data-reptab="tools" role="tab" aria-selected="false">跨图配合 / 版本对比</button>
         <button class="reptab" data-reptab="rules" role="tab" aria-selected="false">审核规则与标准依据</button>
       </div>
@@ -104,13 +108,19 @@
     <!-- Tab 1 (Default): Full Detailed Issue Report for Current Drawing -->
     <div id="tab-report" class="tabbody">
       <div id="demoHintBar" class="demohint" hidden>
-        <span>当前加载的是内置示例图纸。直接拖入或点击右上角 <b>「上传 PDF / 图纸」</b>，系统会自动解析并在此生成你图纸的专属详细审核问题报告。</span>
+        <span>当前加载的是内置示例图纸。直接拖入或点击右上角 <b>「上传 PDF / 图纸」</b>，系统会自动解析并在此生成你图纸的专属详细审核问题报告与完整度图谱。</span>
       </div>
+      <div id="extractPulseBar" class="pulsebar" hidden></div>
       <div id="reportBanner" class="repbanner"></div>
       <div id="reportDetailBody" class="repdetail"></div>
     </div>
 
-    <!-- Tab 2: Structured EDM Parameter Table for Current Drawing -->
+    <!-- Tab 2: Visual Extraction Completeness & Evidence Boundaries Dashboard -->
+    <div id="tab-completeness" class="tabbody" hidden>
+      <div id="completenessPanel" class="comppanel"></div>
+    </div>
+
+    <!-- Tab 3: Structured EDM Parameter Table for Current Drawing -->
     <div id="tab-edm" class="tabbody" hidden>
       <div id="edmPanel" class="edmpanel"></div>
     </div>
@@ -166,5 +176,5 @@
   </section>
 </main>
 <div id="toast" role="status"></div>
-<script type="module" src="app.js?v=20261126b"></script>
+<script type="module" src="app.js?v=20261130a"></script>
 </body></html>
